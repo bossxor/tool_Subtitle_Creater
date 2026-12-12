@@ -96,9 +96,11 @@ check("register multi-sentence", japanese_register("ご飯できてるよ。先�
 check("register greeting is undecided", japanese_register("ただいま。"), None)
 check("register ええ is polite", japanese_register("ええ、朝から会議があるので。"), "polite")
 
-pr = build_prompt("やあ", "ja", "ko", "Translate into informal Korean (반말).")
+pr = build_prompt("やあ", "ja", "ko", "Use natural informal Korean (반말, slang OK).")
 assert pr.startswith("<start_of_turn>user\n") and pr.endswith("<start_of_turn>model\n"), "Gemma 턴 형식이 아님"
-assert "Japanese (ja) to Korean (ko) translator" in pr and pr.rstrip().endswith("やあ<end_of_turn>\n<start_of_turn>model".rstrip())
+assert "Japanese (ja) to Korean (ko) dialogue translator" in pr
+assert "colloquial and free" in pr
+assert pr.rstrip().endswith("やあ<end_of_turn>\n<start_of_turn>model".rstrip())
 
 
 class FakeLLM:

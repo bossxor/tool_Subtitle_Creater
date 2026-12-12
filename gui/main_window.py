@@ -1,4 +1,4 @@
-"""Subtitle Tool 메인 창.
+"""Sori 메인 창.
 
 영상 다중 선택 + 출력 폴더 지정 + 옵션 설정 후 실행하면 core.pipeline.run_batch가
 백그라운드 스레드(worker.PipelineWorker)에서 돌아가고, 진행 상황은 로그창에 표시된다.
@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QEventLoop, QSettings, Qt, QTimer
-from PySide6.QtGui import QBrush, QDragEnterEvent, QDropEvent, QGuiApplication
+from PySide6.QtGui import QBrush, QDragEnterEvent, QDropEvent, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.config import Config, DEFAULT_CONFIG_PATH
+from core.config import ROOT as APP_ROOT, Config, DEFAULT_CONFIG_PATH
 from core.pipeline import predict_output_paths
 from core.setup_assets import list_missing, TRANSLATE_FILE, TRANSLATE_QUALITY_FILE
 from core.worklog import LOG_FILENAME
@@ -48,6 +48,8 @@ from gui.progress_model import EtaEstimator, StageTracker, format_duration, form
 from gui.worker import PipelineWorker
 
 from gui.theme import (
+    APP_NAME,
+    APP_TAGLINE,
     MODE_LABELS,
     MODE_ORDER,
     STATUS_STYLE,
@@ -68,11 +70,14 @@ LANGUAGES = [
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Subtitle Tool - 영상 자막 자동 생성")
+        self.setWindowTitle(f"{APP_NAME} — {APP_TAGLINE}")
         self.resize(1240, 840)
         self.setMinimumSize(980, 640)
         self.setAcceptDrops(True)
-        self._settings = QSettings("SubtitleTool", "SubtitleTool")
+        icon_path = APP_ROOT / "assets" / "sori.ico"
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
+        self._settings = QSettings("Sori", "Sori")
         pref = str(self._settings.value("theme", "auto"))
         self._theme_pref = pref if pref in MODE_ORDER else "auto"
         self._theme_mode = "light"
@@ -97,18 +102,18 @@ class MainWindow(QMainWindow):
         hero_layout = QHBoxLayout(hero)
         hero_layout.setContentsMargins(24, 18, 24, 18)
         intro = QVBoxLayout()
-        eyebrow = QLabel("SUBTITLE WORKSPACE")
+        eyebrow = QLabel(APP_TAGLINE)
         eyebrow.setObjectName("eyebrow")
-        title = QLabel("영상의 이야기를, 자막으로")
+        title = QLabel(APP_NAME)
         title.setObjectName("heroTitle")
-        description = QLabel("영상을 담고 언어를 선택하면, 나머지는 Subtitle Tool이 준비합니다.")
+        description = QLabel("영상을 담고 언어만 고르면, 인식부터 번역까지 로컬에서 끝냅니다.")
         description.setObjectName("heroDescription")
         intro.addWidget(eyebrow)
         intro.addWidget(title)
         intro.addWidget(description)
         hero_layout.addLayout(intro)
         hero_layout.addStretch()
-        badge = QLabel("내 PC에서 실행 · API 비용 0")
+        badge = QLabel("로컬 실행 · API 비용 없음")
         badge.setObjectName("badge")
         hero_layout.addWidget(badge)
         self.theme_btn = QPushButton()
@@ -174,16 +179,16 @@ class MainWindow(QMainWindow):
     # ---------- UI 구성 ----------
 
     def _build_file_section(self) -> QGroupBox:
-        self.file_box = QGroupBox("1. 자막을 만들 영상 선택")
+        self.file_box = QGroupBox("영상")
         box = self.file_box
         v = QVBoxLayout(box)
 
         self.file_list = QListWidget()
         self.file_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        tip = QLabel("영상 파일을 끌어다 놓거나, 폴더를 한 번에 추가하세요.")
+        tip = QLabel("파일을 끌어다 놓거나 추가하세요.")
         tip.setObjectName("muted")
         v.addWidget(tip)
-        self.empty_state = QLabel("아직 담긴 영상이 없어요\n영상 추가 버튼으로 첫 작업을 시작해 보세요.")
+        self.empty_state = QLabel("담긴 영상이 없습니다.\n영상 추가로 시작하세요.")
         self.empty_state.setObjectName("emptyState")
         self.empty_state.setAlignment(Qt.AlignCenter)
         v.addWidget(self.empty_state)
@@ -221,7 +226,7 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_output_section(self) -> QGroupBox:
-        box = QGroupBox("02  저장할 곳")
+        box = QGroupBox("저장")
         h = QHBoxLayout(box)
         self.out_dir_edit = QLineEdit()
         self.out_dir_edit.setPlaceholderText("자막 파일이 저장될 폴더를 선택하세요")
@@ -232,7 +237,7 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_options_section(self) -> QGroupBox:
-        box = QGroupBox("03  자막 설정")
+        box = QGroupBox("설정")
         outer = QVBoxLayout(box)
         tabs = QTabWidget()
         outer.addWidget(tabs)
@@ -269,13 +274,10 @@ class MainWindow(QMainWindow):
             _row(QLabel("원어:"), self.source_lang_combo, QLabel("   번역 대상:"), self.target_lang_combo)
         )
 
-        self.precision_combo = QComboBox()
-        self.precision_combo.addItem("정확 (large-v3, 권장)", "large")
-        self.precision_combo.addItem("일본어 회화 · 전용 모델 (1.5GB)", "japanese")
-        self.precision_combo.addItem("빠름 (large-v3-turbo, 약 3배 빠름)", "turbo")
-        self.precision_combo.setToolTip("일본어 회화 전용 모델은 일반 발화·방송 샘플에서 오류가 적었습니다. 문학 낭독에서는 large-v3가 더 나았습니다.")
-        self.source_lang_combo.currentIndexChanged.connect(self._sync_stt_language)
-        form.addWidget(_row(QLabel("음성 인식 속도/정확도:"), self.precision_combo))
+        stt_hint = QLabel("음성 인식: Transcribe 2.0 (GPU+RAM)")
+        stt_hint.setObjectName("muted")
+        stt_hint.setToolTip("Cohere Transcribe 2.0(2B). GPU 여유와 시스템 메모리를 함께 사용합니다.")
+        form.addWidget(stt_hint)
         self.reprocess_combo = QComboBox()
         self.reprocess_combo.addItem("이어하기 · 완료된 단계 재사용", "resume")
         self.reprocess_combo.addItem("번역만 다시 · 음성 인식 유지", "translate")
@@ -412,25 +414,16 @@ class MainWindow(QMainWindow):
     def _load_config_options(self) -> None:
         config = Config.load(DEFAULT_CONFIG_PATH)
         for combo, key in ((self.source_lang_combo, "source_language"),
-                           (self.target_lang_combo, "target_language"),
-                           (self.precision_combo, "stt.precision")):
+                           (self.target_lang_combo, "target_language")):
             index = combo.findData(config.get(key))
             if index >= 0:
                 combo.setCurrentIndex(index)
-        self._sync_stt_language()
         formats = config.get("subtitle.formats", ["srt"])
         for checkbox, fmt in ((self.format_srt_chk, "srt"), (self.format_ass_chk, "ass"),
                               (self.format_smi_chk, "smi")):
             checkbox.setChecked(fmt in formats)
         self.emit_source_chk.setChecked(config.get("subtitle.emit_source", False))
         self.bilingual_chk.setChecked(config.get("subtitle.bilingual", False))
-
-    def _sync_stt_language(self) -> None:
-        index = self.precision_combo.findData("japanese")
-        japanese = self.source_lang_combo.currentData() == "ja"
-        self.precision_combo.model().item(index).setEnabled(japanese)
-        if not japanese and self.precision_combo.currentData() == "japanese":
-            self.precision_combo.setCurrentIndex(self.precision_combo.findData("large"))
 
     def _refresh_counts(self) -> None:
         self.count_label.setText("\n".join(self.tracker.lines()))
@@ -708,7 +701,6 @@ class MainWindow(QMainWindow):
         config = Config.load(DEFAULT_CONFIG_PATH)
         config.set("source_language", self.source_lang_combo.currentData())
         config.set("target_language", self.target_lang_combo.currentData())
-        config.set("stt.precision", self.precision_combo.currentData())
         if config.get("llm.translate_backend", "translategemma") == "translategemma":
             config.set("llm.translate_model", self.translation_combo.currentData())
             if Path(self.translation_combo.currentData()).name == TRANSLATE_QUALITY_FILE:
@@ -766,9 +758,6 @@ class MainWindow(QMainWindow):
 
         config = self._build_config()
         glossary = self._collect_glossary()
-        if config.get("stt.precision") in {"kotoba", "japanese"} and config.get("source_language") != "ja":
-            QMessageBox.warning(self, "언어 확인", "선택한 인식 모델은 일본어 전용입니다. 원어를 일본어로 바꾸거나 다른 인식 모델을 선택해 주세요.")
-            return
 
         predicted = predict_output_paths(videos, out_dir, config)
         existing_files = [p for paths in predicted.values() for p in paths if p.exists()]

@@ -86,10 +86,9 @@ def _fingerprint(value) -> str:
 
 
 def _stt_cache_file(video: Path, config) -> Path:
-    precision = config.get("stt.precision", "turbo")
-    key = _fingerprint({"version": 3, "stt": config.get("stt", {}),
+    key = _fingerprint({"version": 4, "stt": config.get("stt", {}),
                         "source_language": config.get("source_language")})
-    return cache_dir_for(video, config) / f"raw_words.{precision}.{key}.json"
+    return cache_dir_for(video, config) / f"raw_words.transcribe2.{key}.json"
 
 
 def _translation_cache_file(video: Path, cues: list[Cue], config, glossary) -> Path:
@@ -181,48 +180,54 @@ def stage_stt(
     tracker: Optional[ProgressTracker] = None,
     worklog: Optional[WorkLog] = None,
 ) -> dict[Path, "TranscriptionResult"]:
-    precision = config.get("stt.precision", "turbo")
-    model_dir = config.resolve_path(f"stt.models.{precision}")
+    model_dir = config.resolve_path("stt.model_dir")
     device = config.get("stt.device", "cuda")
-    compute_type = config.get("stt.compute_type", "float16")
-    batch_size = config.get("stt.batch_size", 16)
-    beam_size = config.get("stt.beam_size", 1)
+    gpu_memory = config.get("stt.gpu_memory", "4GiB")
+    cpu_memory = config.get("stt.cpu_memory", "16GiB")
+    dtype = config.get("stt.dtype", "float16")
     source_lang = config.get("source_language")
-
-    if precision in {"kotoba", "japanese"} and source_lang != "ja":
-        raise ValueError("선택한 인식 모델은 일본어 전용입니다. 다른 언어는 large-v3 또는 turbo를 사용해 주세요.")
+    transcript_mode = config.get("stt.transcript_mode", "verbatim")
 
     results = {}
     engine: STTEngine | None = None
-    for i, v in enumerate(videos, 1):
-        _check_cancel(cancel_check)
-        cache_file = _stt_cache_file(v, config)
-        if cache_file.exists() and config.get("pipeline.reprocess") != "all":
-            results[v] = words_from_json(json.loads(cache_file.read_text(encoding="utf-8")))
+    try:
+        for i, v in enumerate(videos, 1):
+            _check_cancel(cancel_check)
+            cache_file = _stt_cache_file(v, config)
+            if cache_file.exists() and config.get("pipeline.reprocess") != "all":
+                results[v] = words_from_json(json.loads(cache_file.read_text(encoding="utf-8")))
+                if worklog:
+                    worklog.event(
+                        "음성 인식", v.name, "캐시 사용",
+                        f"단어 {len(results[v].words)}개 (이전 결과 재사용){_confidence_text(results[v])}",
+                    )
+                if tracker:
+                    tracker.add(STAGE_WEIGHTS["stt"])
+                continue
+            if engine is None:
+                _report(progress_cb, "STT 모델 로드 중 (Transcribe 2.0, GPU+RAM)")
+                engine = STTEngine(
+                    model_dir,
+                    device=device,
+                    gpu_memory=gpu_memory,
+                    cpu_memory=cpu_memory,
+                    dtype=dtype,
+                )
+            _report(progress_cb, f"[음성 인식 {i}/{len(videos)}] {v.name}")
+            res = engine.transcribe(wav_paths[v], language=source_lang, transcript_mode=transcript_mode)
+            _write_json(cache_file, words_to_json(res))
+            results[v] = res
             if worklog:
                 worklog.event(
-                    "음성 인식", v.name, "캐시 사용",
-                    f"단어 {len(results[v].words)}개 (이전 결과 재사용){_confidence_text(results[v])}",
+                    "음성 인식", v.name, "완료",
+                    f"모델 Transcribe 2.0, 언어 {res.language}, 단어 {len(res.words)}개, 길이 {res.duration / 60:.1f}분"
+                    f"{_confidence_text(res)}",
                 )
             if tracker:
                 tracker.add(STAGE_WEIGHTS["stt"])
-            continue
-        if engine is None:
-            _report(progress_cb, f"STT 모델 로드 중 ({precision})")
-            engine = STTEngine(model_dir, device=device, compute_type=compute_type)
-        _report(progress_cb, f"[음성 인식 {i}/{len(videos)}] {v.name}")
-        res = engine.transcribe(wav_paths[v], language=source_lang, batch_size=batch_size,
-                                beam_size=beam_size, hotwords=config.get("stt.hotwords"))
-        _write_json(cache_file, words_to_json(res))
-        results[v] = res
-        if worklog:
-            worklog.event(
-                "음성 인식", v.name, "완료",
-                f"모델 {precision}, 감지 언어 {res.language}, 단어 {len(res.words)}개, 길이 {res.duration / 60:.1f}분"
-                f"{_confidence_text(res)}",
-            )
-        if tracker:
-            tracker.add(STAGE_WEIGHTS["stt"])
+    finally:
+        if engine is not None:
+            engine.close()
     return results
 
 
@@ -235,15 +240,14 @@ def stage_segment(
     tracker: Optional[ProgressTracker] = None,
     worklog: Optional[WorkLog] = None,
 ) -> dict[Path, list[Cue]]:
-    precision = config.get("stt.precision", "turbo")
     results = {}
     for i, v in enumerate(videos, 1):
         _check_cancel(cancel_check)
         cd = cache_dir_for(v, config)
-        # STT 정밀도(모델)가 바뀌면 단어 타임스탬프가 달라지므로 세그먼트도 다시 만들어야 한다
-        key = _fingerprint({"version": 3, "words": words_to_json(stt_results[v]),
+        # STT 결과가 바뀌면 단어 타임스탬프가 달라지므로 세그먼트도 다시 만들어야 한다
+        key = _fingerprint({"version": 4, "words": words_to_json(stt_results[v]),
                             "segmenter": config.get("segmenter", {})})
-        cache_file = cd / f"cues_source.{precision}.{key}.json"
+        cache_file = cd / f"cues_source.transcribe2.{key}.json"
         if cache_file.exists():
             results[v] = cues_from_json(json.loads(cache_file.read_text(encoding="utf-8")))
             if worklog:
@@ -521,9 +525,6 @@ def run_batch(
     다음 안전 지점(영상 단위, 번역은 배치 단위)에서 PipelineCancelled를 던진다.
     """
     videos = [Path(v) for v in videos]
-    if glossary:
-        config = config.copy()
-        config.set("stt.hotwords", " ".join(filter(None, [config.get("stt.hotwords"), *sorted(glossary)])))
     reports = reports if reports is not None else {}
     tracker = ProgressTracker(total_videos=len(videos), on_fraction=progress_fraction_cb)
 
@@ -534,7 +535,7 @@ def run_batch(
             f"자막 생성 시작 - 영상 {len(videos)}개",
             [
                 f"언어: {config.get('source_language')} -> {config.get('target_language')}",
-                f"음성 인식 정밀도: {config.get('stt.precision')}, 자막 형식: {fmts}",
+                f"음성 인식: Transcribe 2.0 (GPU+RAM), 자막 형식: {fmts}",
                 "대상 파일:",
                 *[f"  {i}. {v}" for i, v in enumerate(videos, 1)],
             ],

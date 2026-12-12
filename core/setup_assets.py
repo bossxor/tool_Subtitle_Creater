@@ -1,9 +1,7 @@
 """모델/런타임을 exe에 동봉하지 않고 첫 실행 때 내려받는다.
 
-전체 모델(약 11GB)을 exe 배포판에 동봉하면 배포 용량이 너무 커지므로,
-config.yaml이 실제로 필요로 하는 것만(기본은 large-v3-turbo + Qwen3-8B) 첫 실행 시
-받는다. huggingface_hub 같은 무거운 패키지를 exe에 넣지 않으려고 requests로 직접
-다운로드한다.
+전체 모델을 exe 배포판에 동봉하면 배포 용량이 너무 커지므로,
+config.yaml이 실제로 필요로 하는 것만 첫 실행 시 받는다.
 """
 from __future__ import annotations
 
@@ -16,17 +14,11 @@ from typing import Callable, Optional
 
 import requests
 
+from core.stt import COHERE_READY_MARKER, COHERE_REPO
+
 logger = logging.getLogger(__name__)
 
 ProgressCB = Optional[Callable[[str, int, int], None]]  # (label, downloaded_bytes, total_bytes)
-
-HF_WHISPER_REPO = {
-    "japanese": "efwkjn/faster-whisper-ja-760M",
-    "turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
-    "large": "Systran/faster-whisper-large-v3",
-    "kotoba": "kotoba-tech/kotoba-whisper-v2.0-faster",
-}
-WHISPER_FILES = ["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"]
 
 LLAMA_CPP_VERSION = "b11070"
 LLAMA_CPP_BASE = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_CPP_VERSION}"
@@ -73,13 +65,19 @@ def _download_file(url: str, dest: Path, label: str, progress_cb: ProgressCB) ->
     tmp.replace(dest)
 
 
-def _fetch_whisper_model(repo: str, out_dir: Path, label: str) -> Callable[[ProgressCB], None]:
+def _fetch_cohere_model(out_dir: Path) -> Callable[[ProgressCB], None]:
     def _fetch(progress_cb: ProgressCB) -> None:
-        for fname in WHISPER_FILES:
-            dest = out_dir / fname
-            if dest.is_file() and dest.stat().st_size > 0:
-                continue
-            _download_file(_hf_url(repo, fname), dest, f"{label}: {fname}", progress_cb)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if progress_cb:
+            progress_cb("음성 인식 모델 (Transcribe 2.0)", 0, 0)
+        from huggingface_hub import snapshot_download
+
+        snapshot_download(
+            repo_id=COHERE_REPO,
+            local_dir=str(out_dir),
+        )
+        if progress_cb:
+            progress_cb("음성 인식 모델 (Transcribe 2.0)", 1, 1)
 
     return _fetch
 
@@ -127,16 +125,13 @@ def list_missing(config, include_verify_model: bool = False) -> list[AssetTask]:
     """
     tasks: list[AssetTask] = []
 
-    precision = config.get("stt.precision", "turbo")
-    model_dir = config.resolve_path(f"stt.models.{precision}")
-    if not all((model_dir / name).is_file() and (model_dir / name).stat().st_size > 0
-               for name in WHISPER_FILES):
-        repo = HF_WHISPER_REPO.get(precision, HF_WHISPER_REPO["turbo"])
+    model_dir = config.resolve_path("stt.model_dir")
+    if not (model_dir / COHERE_READY_MARKER).is_file():
         tasks.append(
             AssetTask(
-                label=f"음성 인식 모델 ({precision})",
-                check_path=model_dir / "model.bin",
-                fetch=_fetch_whisper_model(repo, model_dir, f"음성 인식 모델({precision})"),
+                label="음성 인식 모델 (Transcribe 2.0)",
+                check_path=model_dir / COHERE_READY_MARKER,
+                fetch=_fetch_cohere_model(model_dir),
             )
         )
 

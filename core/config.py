@@ -44,8 +44,29 @@ class Config:
             if bundled.exists():
                 path = bundled
         with open(path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-        return cls(data)
+            data = yaml.safe_load(f) or {}
+        cfg = cls(data)
+        cfg._migrate_stt()
+        return cfg
+
+    def _migrate_stt(self) -> None:
+        """이전 Whisper 설정 키를 Transcribe 2.0 경로로 맞춘다."""
+        stt = self._data.setdefault("stt", {})
+        if not isinstance(stt, dict):
+            return
+        if not stt.get("model_dir"):
+            stt["model_dir"] = "models/cohere-transcribe-2.0"
+        stt.pop("precision", None)
+        stt.pop("models", None)
+        stt.pop("batch_size", None)
+        stt.pop("beam_size", None)
+        stt.pop("compute_type", None)
+        stt.pop("hotwords", None)
+        stt.setdefault("device", "cuda")
+        stt.setdefault("dtype", "float16")
+        stt.setdefault("gpu_memory", "4GiB")
+        stt.setdefault("cpu_memory", "16GiB")
+        stt.setdefault("transcript_mode", "verbatim")
 
     def get(self, dotted_key: str, default: Any = None) -> Any:
         node = self._data

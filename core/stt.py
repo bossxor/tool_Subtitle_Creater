@@ -1,66 +1,20 @@
-"""faster-whisper 래퍼. 단어 단위 타임스탬프를 뽑아 segmenter가 자막 길이로 재구성할 수 있게 한다."""
+"""Cohere Transcribe 2.0 래퍼. 단어 단위 타임스탬프를 뽑아 segmenter가 자막 길이로 재구성할 수 있게 한다.
+
+GPU 여유분과 시스템 RAM을 device_map/max_memory로 함께 쓰고, 인식이 끝나면 close()로 메모리를 비운다.
+"""
 from __future__ import annotations
 
-import os
-import json
-import site
-import sys
+import gc
+import logging
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+logger = logging.getLogger(__name__)
 
-def _candidate_search_dirs() -> tuple[list[Path], list[Path]]:
-    """nvidia-*-cu12 DLL이 있을 만한 폴더들을 반환한다.
-
-    (nvidia 하위 폴더를 뒤질 곳, PyInstaller가 DLL을 평평하게 모아뒀을 때를 대비해
-    통째로 검색 경로에 추가할 곳) 두 그룹으로 나눈다 — 개발 환경(venv site-packages)과
-    PyInstaller로 묶인 exe(내부 _internal 폴더) 둘 다 커버한다.
-    """
-    nested_bases: list[Path] = []
-    try:
-        nested_bases.extend(Path(sp) for sp in site.getsitepackages())
-    except Exception:
-        pass
-
-    flat_bases: list[Path] = []
-    if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).resolve().parent
-        flat_bases.append(exe_dir)
-        flat_bases.append(exe_dir / "_internal")
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        flat_bases.append(Path(meipass))
-    return nested_bases, flat_bases
-
-
-def _setup_cuda_dll_path() -> None:
-    """nvidia-*-cu12 패키지의 DLL을 PATH/DLL 검색 경로에 올린다 (Windows)."""
-    nested_bases, flat_bases = _candidate_search_dirs()
-    for base in nested_bases:
-        nvidia_dir = base / "nvidia"
-        if not nvidia_dir.exists():
-            continue
-        for bin_dir in nvidia_dir.glob("*/bin"):
-            try:
-                os.add_dll_directory(str(bin_dir))
-            except (AttributeError, OSError):
-                pass
-            os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
-
-    # PyInstaller로 묶이면 DLL이 하위 폴더 없이 exe 폴더/_internal 바로 아래 평평하게 모일 수 있다
-    for base in flat_bases:
-        if not base.exists():
-            continue
-        try:
-            os.add_dll_directory(str(base))
-        except (AttributeError, OSError):
-            pass
-
-
-_setup_cuda_dll_path()
-
-from faster_whisper import BatchedInferencePipeline, WhisperModel  # noqa: E402
+COHERE_REPO = "CohereLabs/cohere-transcribe-2.0"
+COHERE_READY_MARKER = "config.json"
 
 
 @dataclass
@@ -68,7 +22,7 @@ class Word:
     start: float
     end: float
     text: str
-    prob: float | None = None  # 단어 인식 확신도(0~1). 예전 캐시에는 없다
+    prob: float | None = None  # 단어 인식 확신도(0~1). 예전 캐시·이 모델에는 없을 수 있다
 
 
 @dataclass
@@ -79,53 +33,141 @@ class TranscriptionResult:
     duration: float
 
 
+def _wav_duration(path: Path) -> float:
+    with wave.open(str(path), "rb") as wf:
+        frames = wf.getnframes()
+        rate = wf.getframerate() or 1
+        return frames / float(rate)
+
+
+def _max_memory(gpu_memory: str, cpu_memory: str, device: str) -> dict:
+    mem: dict = {"cpu": cpu_memory}
+    if device == "cuda":
+        mem[0] = gpu_memory
+    return mem
+
+
 class STTEngine:
     """모델을 한 번 로드해 여러 영상을 순서대로 처리하기 위한 클래스."""
 
-    def __init__(self, model_dir: Path, device: str = "cuda", compute_type: str = "float16"):
-        if "kotoba" in Path(model_dir).name.lower():
-            metadata = json.loads((Path(model_dir) / "config.json").read_text(encoding="utf-8"))
-            if any(head[0] >= 2 for head in metadata.get("alignment_heads", [])):
-                raise ValueError("현재 Kotoba 변환 모델의 단어 정렬 설정이 2층 디코더와 맞지 않아 충돌할 수 있습니다. large-v3 또는 turbo를 사용해 주세요.")
-        self.model = WhisperModel(str(model_dir), device=device, compute_type=compute_type)
-        self.pipeline = BatchedInferencePipeline(self.model)
+    def __init__(
+        self,
+        model_dir: Path,
+        device: str = "cuda",
+        gpu_memory: str = "4GiB",
+        cpu_memory: str = "16GiB",
+        dtype: str = "float16",
+    ):
+        import torch
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+        self.device = device
+        self._torch = torch
+        model_path = str(Path(model_dir))
+        use_cuda = device == "cuda" and torch.cuda.is_available()
+        if device == "cuda" and not use_cuda:
+            logger.warning("CUDA를 쓸 수 없어 CPU로 음성 인식을 합니다")
+        torch_dtype = torch.float16 if (use_cuda and dtype in {"float16", "fp16"}) else torch.float32
+
+        self.processor = AutoProcessor.from_pretrained(model_path)
+        load_kwargs: dict = {
+            "dtype": torch_dtype,
+            "low_cpu_mem_usage": True,
+            # Windows에는 triton이 없어 hub kernels(liger) 기본값을 끈다
+            "use_kernels": False,
+        }
+        if use_cuda:
+            load_kwargs["device_map"] = "auto"
+            load_kwargs["max_memory"] = _max_memory(gpu_memory, cpu_memory, "cuda")
+        else:
+            load_kwargs["device_map"] = "cpu"
+
+        self.model = AutoModelForSpeechSeq2Seq.from_pretrained(model_path, **load_kwargs)
+        self.model.eval()
 
     def transcribe(
         self,
         wav_path: Path,
         language: Optional[str] = None,
-        batch_size: int = 16,
-        beam_size: int = 1,
-        hotwords: str | None = None,
+        transcript_mode: str = "verbatim",
     ) -> TranscriptionResult:
-        segments, info = self.pipeline.transcribe(
+        wav_path = Path(wav_path)
+        duration = _wav_duration(wav_path)
+        lang = language or None
+
+        inputs = self.processor.apply_transcription_request(
             str(wav_path),
-            language=language,
-            task="transcribe",
-            beam_size=beam_size,
-            batch_size=batch_size,
-            word_timestamps=True,
-            condition_on_previous_text=False,
-            hotwords=hotwords,
-            vad_filter=True,
-            vad_parameters=dict(min_silence_duration_ms=500),
+            language=lang,
+            transcript_mode=transcript_mode,
         )
+        # device_map=auto 이면 입력을 모델 첫 파라미터 장치에 맞춤
+        try:
+            first_param = next(self.model.parameters())
+            target_device = first_param.device
+            target_dtype = first_param.dtype
+        except StopIteration:
+            target_device = self._torch.device("cpu")
+            target_dtype = self._torch.float32
+        inputs = inputs.to(target_device, dtype=target_dtype)
+
+        with self._torch.inference_mode():
+            outputs = self.model.generate(**inputs, return_alignment_logits=True)
+
+        transcripts = self.processor.decode(
+            outputs.sequences,
+            skip_special_tokens=True,
+            audio_chunk_index=inputs.get("audio_chunk_index"),
+        )
+        if isinstance(transcripts, str):
+            transcripts = [transcripts]
+
+        timestamps = self.processor.align_word_timestamps(
+            transcripts,
+            outputs.alignment_logits,
+            inputs["attention_mask"],
+            language=lang or "ja",
+            audio_chunk_index=inputs.get("audio_chunk_index"),
+        )
+        # 단일 입력이면 dict, 배치면 list
+        if isinstance(timestamps, dict):
+            chunks = timestamps.get("chunks") or []
+        else:
+            chunks = []
+            for item in timestamps:
+                chunks.extend(item.get("chunks") or [])
 
         words: list[Word] = []
-        for seg in segments:
-            if seg.words:
-                for w in seg.words:
-                    words.append(Word(start=w.start, end=w.end, text=w.word, prob=getattr(w, "probability", None)))
-            elif seg.text.strip():
-                # word_timestamps가 비어 있는 드문 경우를 대비한 폴백
-                words.append(Word(start=seg.start, end=seg.end, text=seg.text.strip()))
+        for chunk in chunks:
+            text = (chunk.get("text") or "").strip()
+            if not text:
+                continue
+            ts = chunk.get("timestamp") or (0.0, 0.0)
+            start = float(ts[0]) if ts[0] is not None else 0.0
+            end = float(ts[1]) if ts[1] is not None else start
+            words.append(Word(start=start, end=max(end, start), text=text))
+
+        if not words:
+            joined = " ".join(t.strip() for t in transcripts if t and t.strip())
+            if joined:
+                words.append(Word(start=0.0, end=duration, text=joined))
 
         return TranscriptionResult(
             words=words,
-            language=info.language,
-            language_probability=info.language_probability,
-            duration=info.duration,
+            language=lang or "ja",
+            language_probability=1.0 if lang else 0.0,
+            duration=duration,
         )
+
+    def close(self) -> None:
+        """인식 후 VRAM/RAM을 비워 번역 모델이 GPU를 쓸 수 있게 한다."""
+        self.model = None
+        self.processor = None
+        gc.collect()
+        try:
+            if self._torch.cuda.is_available():
+                self._torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001
+            logger.debug("CUDA 캐시 비우기 실패", exc_info=True)
 
 
 def confidence_summary(result: TranscriptionResult) -> tuple[float, float, str] | None:

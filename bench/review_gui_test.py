@@ -94,15 +94,9 @@ class ReviewGuiTests(unittest.TestCase):
         self.assertIn("32GB", window.translation_combo.toolTip())
         window.close()
 
-    def test_japanese_model_is_disabled_when_source_language_changes(self):
+    def test_stt_model_dir_comes_from_config(self):
         window = MainWindow()
-        index = window.precision_combo.findData("japanese")
-        self.assertGreaterEqual(index, 0)
-        window.precision_combo.setCurrentIndex(index)
-        self.assertEqual(window._build_config().get("stt.precision"), "japanese")
-        window.source_lang_combo.setCurrentIndex(window.source_lang_combo.findData("en"))
-        self.assertEqual(window.precision_combo.currentData(), "large")
-        self.assertFalse(window.precision_combo.model().item(index).isEnabled())
+        self.assertEqual(window._build_config().get("stt.model_dir"), "models/cohere-transcribe-2.0")
         window.close()
 
     def test_retranslation_preserves_selected_rows_glossary_and_scene_context(self):

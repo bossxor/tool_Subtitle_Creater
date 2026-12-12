@@ -3,14 +3,13 @@ import json
 import sys
 import unittest
 import tempfile
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core.config import Config
 from core.segmenter import Cue, build_cues
 from core.stt import Word
-from core.stt import STTEngine
 from core.translate import translate_cues
 from core.translate_gemma import translate_cues_gemma, build_prompt
 from core.validate import validate_batch, translation_issue
@@ -102,7 +101,7 @@ class QualityTests(unittest.TestCase):
         with patch("core.llm.requests.post", return_value=response):
             self.assertEqual(server.complete("prompt"), "고개를 들 수 없어.")
 
-    def test_glossary_names_reach_recognition_without_mutating_user_config(self):
+    def test_glossary_does_not_mutate_stt_config(self):
         from core.pipeline import run_batch
         self.config.set("subtitle.worklog", False)
         with patch("core.pipeline.stage_audio", return_value={}) as audio, \
@@ -112,17 +111,8 @@ class QualityTests(unittest.TestCase):
              patch("core.pipeline.stage_write", return_value={}):
             run_batch([], Path("unused"), self.config, glossary={"紗夜": "사야", "東京": "도쿄"})
         recognition_config = audio.call_args.args[1]
-        self.assertIn("紗夜", recognition_config.get("stt.hotwords"))
-        self.assertNotIn("사야", recognition_config.get("stt.hotwords"))
+        self.assertIsNone(recognition_config.get("stt.hotwords"))
         self.assertIsNone(self.config.get("stt.hotwords"))
-
-    def test_recognition_passes_hotwords_to_whisper(self):
-        engine = STTEngine.__new__(STTEngine)
-        info = type("Info", (), {"language": "ja", "language_probability": 1, "duration": 1})()
-        engine.pipeline = Mock()
-        engine.pipeline.transcribe.return_value = ([], info)
-        engine.transcribe(Path("input.wav"), language="ja", hotwords="紗夜 東京")
-        self.assertEqual(engine.pipeline.transcribe.call_args.kwargs["hotwords"], "紗夜 東京")
 
     def test_gemma_never_accepts_english_fallback_even_with_source_acronym(self):
         for source in ["本当にありがとう。", "DVDを見せてください。"]:
@@ -226,17 +216,6 @@ class QualityTests(unittest.TestCase):
             with patch("core.pipeline.extract_audio") as extract:
                 stage_audio([video], self.config)
             extract.assert_called_once()
-
-    def test_invalid_kotoba_alignment_is_rejected_before_native_loading(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            model = Path(tmp) / "kotoba-v2.0"
-            model.mkdir()
-            (model / "config.json").write_text('{"alignment_heads": [[7, 0]]}')
-            with patch("core.stt.WhisperModel") as load:
-                with self.assertRaisesRegex(ValueError, "정렬"):
-                    STTEngine(model)
-            load.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

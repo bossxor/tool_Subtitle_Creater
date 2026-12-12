@@ -25,8 +25,8 @@
 | 단계 | 도구 | 비고 |
 |---|---|---|
 | 오디오 추출 | ffmpeg | 16kHz mono wav |
-| 무음 제거 | Silero VAD | faster-whisper 내장. 환각 감소 + 속도 향상 |
-| 음성 인식 | **faster-whisper** (CTranslate2) | 후보: `kotoba-whisper-v2.0-faster`(일본어 특화, 증류), `large-v3`, `large-v3-turbo` |
+| 무음 제거 | 모델/세그먼터 | Transcribe 2.0이 긴 오디오를 조용한 지점에서 나누고, 세그먼터가 환각 blocklist를 적용 |
+| 음성 인식 | **Cohere Transcribe 2.0** (2B) | GPU+시스템 RAM(`device_map`/`max_memory`). 인식 후 unload |
 | 번역 + 다듬기 | 로컬 LLM 8B급 Q4 (GGUF) | 후보: Qwen3-8B, Gemma3 등 → 5분 샘플로 A/B 비교 후 확정 |
 | LLM 런타임 | **llama.cpp 서버(CUDA 빌드)** | exe 폴더에 동봉, 내부에서 자동 실행. Ollama 설치 불필요 |
 | GUI | PySide6 | |
@@ -40,7 +40,7 @@
 ① 오디오 추출 (ffmpeg)         ← 다음 영상 추출을 GPU 작업과 동시에 진행
    │
    ▼ ── 전 영상 일괄 처리, Whisper 모델은 1회만 로드 ──
-② 음성 인식 (faster-whisper, GPU, 배치 추론)
+② 음성 인식 (Cohere Transcribe 2.0, GPU+RAM)
    → 언어 감지 + 문장별 타임스탬프 → cache/<영상>/raw.json
    │
    ▼ ── Whisper 언로드, LLM 1회만 로드 ──
@@ -112,7 +112,7 @@ Subtitle_Tool/
 ├─ DESIGN.md
 ├─ core/               # GUI와 분리된 파이프라인 (CLI로도 실행 가능)
 │  ├─ audio.py         ffmpeg 오디오 추출
-│  ├─ stt.py           faster-whisper 래퍼
+│  ├─ stt.py           Cohere Transcribe 2.0 래퍼
 │  ├─ segmenter.py     병합/분할/환각 필터
 │  ├─ llm.py           llama.cpp 서버 실행/호출
 │  ├─ translate.py     번역 + 다듬기
@@ -281,14 +281,14 @@ Phase 3 exe를 실제로 써본 뒤 받은 피드백 4가지를 모두 반영했
 **구현** (`core/translate_gemma.py`, 기본값으로 채택, `llm.translate_backend: json`으로 Qwen 방식 복귀 가능):
 - 이 모델은 고정된 번역 프롬프트 형식을 쓰고 서버가 특수 채팅 템플릿을 못 읽어서 `--no-jinja` + `/completion`에 직접 만든 Gemma 턴 프롬프트를 보낸다(`LlamaServer.complete`, `extra_args` 추가).
 - 여러 줄을 한 번에 넣어 봤더니 출력 줄이 어긋나는 경우가 있어(16번 줄) **줄 단위** 번역으로 했다.
-- **말투**: 문맥이 없어 반말도 존댓말로 옮기는 경향이 있어 `core/textfix.py`의 `japanese_register`로 일본어 문장 끝(です/ます vs だ/よ/ね…)을 문장별로 판별한다(40줄 사람 라벨과 불일치 0건). **반말일 때만** "Translate into informal Korean (반말)." 지시를 넣는다. 길게 풀어쓴 지시문은 엉뚱한 번역("뭐, 갑자기 왜?")과 없는 말 추가("네,")를 늘렸고, 존댓말 지시는 득이 없었다(기본값이 이미 존댓말, 오히려 문장이 길어짐). 판별이 애매하면 지시를 넣지 않는다.
+- **말투**: `japanese_register`로 존댓말/반말을 판별한다. **존댓말(polite)일 때만** 존댓말 힌트, 그 외(반말·애매)는 구어·슬랭 힌트를 넣는다. 지시문은 짧게 두고 주석·순화·교과서체를 막는다.
 - 일본 문자가 남거나 원문에 없는 영어가 섞이면 재시도(온도 상승, "이 글자를 쓰지 말고 한글로" 힌트), 끝내 가나만 남으면 한글 음역, 한자가 섞이면 원문 유지(보고서에 줄 번호). 반복 소리 압축·글로서리는 그대로.
 - 파이프라인은 번역 서버를 **별도 포트(8092)**로 띄워서 Qwen 서버(8090)와 모델이 섞이지 않게 하고, GPU 메모리가 모자라 서버가 못 뜨면 GPU 층 수를 줄여(36→24→0) 재시도한다(`_start_server_with_fallback`).
 - Qwen3-8B는 지우지 않는다: `json` 백엔드, 그리고 **smi 변환 때 AI 검수**에 쓴다. 폴더 정리에서 smi 변환이 있을 때만 없으면 받을지 묻는다(`list_missing(include_verify_model=True)`). 기본 설치에 필요한 다운로드는 번역 모델 6.6GB + 음성 인식 모델 + llama.cpp.
 
 **한계 / 확인 못 한 것**
 - 평가는 40줄·한 사람(저)이 채점한 소규모라 통계적 수치가 아니다. 줄마다 `전철`→"기차", 일부 줄은 문장이 불필요하게 길어지거나 짧은 줄에서 가끔 엉뚱한 번역이 남는다.
-- **음성 인식 오류는 평가하지 않았다.** 깨끗한 텍스트로 번역만 봤기 때문에 실제 영상에서는 음성 인식 오류(배경음·겹치는 대사)가 더해진다. 음성 인식 정확도를 올리려면 `stt.precision: large`(large-v3)가 있다.
+- **음성 인식 오류는 평가하지 않았다.** 깨끗한 텍스트로 번역만 봤기 때문에 실제 영상에서는 음성 인식 오류(배경음·겹치는 대사)가 더해진다. 현재 STT는 Cohere Transcribe 2.0이다.
 - Gemma 모델은 Gemma 이용 약관(license: gemma)의 적용을 받는다.
 
 ### 음성 인식 정밀도 점검 + 인식 확신도 로그 (2026-10-09)

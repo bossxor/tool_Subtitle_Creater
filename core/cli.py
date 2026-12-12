@@ -19,7 +19,6 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--videos", nargs="+", required=True, help="영상 파일 경로 (여러 개 가능)")
     p.add_argument("--out-dir", required=True, help="자막을 저장할 폴더")
     p.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="config.yaml 경로")
-    p.add_argument("--precision", choices=["turbo", "large", "japanese", "kotoba"], help="STT 정밀도 (japanese는 일본어 회화 전용, 기본: config.yaml 값)")
     p.add_argument("--source-lang", help="원어 코드 (기본: config.yaml 값, 예: ja)")
     p.add_argument("--target-lang", help="번역 대상 언어 코드 (기본: config.yaml 값, 예: ko)")
     p.add_argument("--glossary", help="용어집 JSON 파일 경로 ({'원어단어': '번역'} 형식)")
@@ -39,8 +38,6 @@ def main(argv=None) -> int:
 
     config = Config.load(args.config)
     config.set("pipeline.reprocess", args.reprocess)
-    if args.precision:
-        config.set("stt.precision", args.precision)
     if args.source_lang:
         config.set("source_language", args.source_lang)
     if args.target_lang:

@@ -28,7 +28,24 @@ def is_kana_only(text: str) -> bool:
 def is_vocalization(text: str) -> bool:
     """Only unambiguous nonlexical sounds qualify for transliteration fallback."""
     text = re.sub(r"[、。！？!?…〜~\s]", "", text)
-    return bool(re.fullmatch(r"(?:あ+[ぁっー]*|ア+[ァッー]*|は[ぁあー]+|ハ[ァアー]+|ふ[ぅうー]+|フ[ゥウー]+|う[ぅー]+|ウ[ゥー]+|え[ぇー]+|エ[ェー]+|お[ぉー]+|オ[ォー]+|ん+|ン+)", text))
+    return bool(re.fullmatch(
+        r"(?:"
+        r"あ+[ぁっー]*|ア+[ァッー]*|"
+        r"は[ぁあー]+|ハ[ァアー]+|"
+        r"ひ+[ぃーっ]*|ヒ+[ィーッ]*|"
+        r"ふ[ぅうー]+|フ[ゥウー]+|"
+        r"へ+[ぇーっ]*|ヘ+[ェーッ]*|"
+        r"ほ+[ぉーっ]*|ホ+[ォーッ]*|"
+        r"う[ぅー]+|ウ[ゥー]+|"
+        r"え[ぇー]+|エ[ェー]+|"
+        r"お[ぉー]+|オ[ォー]+|"
+        r"ん+|ン+|"
+        r"ん[んぁあ]+|ン[ンァア]+|"
+        r"あっ+|アッ+|"
+        r"んあっ*|ンアッ*"
+        r")+",
+        text,
+    ))
 
 
 # ---- 가나 -> 한글 (소리 나는 대로, 단순 규칙) ----

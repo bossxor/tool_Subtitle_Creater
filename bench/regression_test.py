@@ -25,7 +25,8 @@ from core.pipeline import (
     cache_dir_for, stage_audio, stage_translate, stage_write,
 )
 from core.segmenter import Cue
-from core.setup_assets import WHISPER_FILES, _fetch_whisper_model, _fetch_translate_model, list_missing
+from core.setup_assets import _fetch_cohere_model, _fetch_translate_model, list_missing
+from core.stt import COHERE_READY_MARKER
 from gui.main_window import MainWindow
 
 
@@ -45,12 +46,12 @@ class CacheTests(unittest.TestCase):
         self.video.write_bytes(b"replacement video")
         self.assertNotEqual(before, cache_dir_for(self.video, self.config))
 
-    def test_stt_cache_depends_on_language_and_beam(self):
+    def test_stt_cache_depends_on_language_and_memory(self):
         before = _stt_cache_file(self.video, self.config)
         self.config.set("source_language", "en")
         self.assertNotEqual(before, _stt_cache_file(self.video, self.config))
         before = _stt_cache_file(self.video, self.config)
-        self.config.set("stt.beam_size", 5)
+        self.config.set("stt.gpu_memory", "3GiB")
         self.assertNotEqual(before, _stt_cache_file(self.video, self.config))
 
     def test_translation_uses_cues_model_and_glossary(self):
@@ -123,20 +124,16 @@ class CacheTests(unittest.TestCase):
             stage_translate([self.video], {self.video: self.cues}, self.config,
                             cancel_check=lambda: True)
 
-    def test_missing_vocabulary_is_detected_and_repaired(self):
-        model = self.root / "model"
+    def test_missing_stt_model_is_detected(self):
+        model = self.root / "cohere-transcribe-2.0"
         model.mkdir()
-        for name in WHISPER_FILES:
-            (model / name).write_bytes(b"data")
-        (model / "vocabulary.json").write_bytes(b"")
-        self.config.set("stt.models.large", str(model))
-        self.config.set("stt.precision", "large")
+        self.config.set("stt.model_dir", str(model))
         tasks = list_missing(self.config)
-        self.assertTrue(any(t.check_path == model / "model.bin" for t in tasks))
-        with patch("core.setup_assets._download_file") as download:
-            _fetch_whisper_model("test/repo", model, "test")(None)
-        self.assertEqual(download.call_count, 1)
-        self.assertEqual(download.call_args.args[1], model / "vocabulary.json")
+        self.assertTrue(any(t.check_path == model / COHERE_READY_MARKER for t in tasks))
+        with patch("huggingface_hub.snapshot_download") as download:
+            _fetch_cohere_model(model)(None)
+        download.assert_called_once()
+        self.assertEqual(download.call_args.kwargs["local_dir"], str(model))
 
     def test_locked_executable_prevents_moving_user_data(self):
         import build_exe
@@ -189,7 +186,7 @@ class GuiTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.window.height(), 640)
         self.assertTrue(self.window.empty_state.isVisible())
-        self.assertEqual(self.window.precision_combo.currentData(), Config.load().get("stt.precision"))
+        self.assertEqual(Config.load().get("stt.model_dir"), "models/cohere-transcribe-2.0")
 
     def test_worker_retained_until_thread_finished(self):
         with tempfile.TemporaryDirectory() as td:

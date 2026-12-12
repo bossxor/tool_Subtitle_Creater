@@ -16,7 +16,6 @@ import sys
 from pathlib import Path
 
 import PyInstaller.__main__
-from PyInstaller.utils.hooks import collect_data_files
 
 ROOT = Path(__file__).resolve().parent
 VENV_SITE = ROOT / ".venv" / "Lib" / "site-packages"
@@ -87,6 +86,7 @@ def main() -> None:
                 pass
         except PermissionError as e:
             raise SystemExit("Subtitle Tool이 실행 중이거나 실행 파일이 잠겨 있습니다. 종료 후 다시 빌드하세요.") from e
+    icon = ROOT / "assets" / "sori.ico"
     args = [
         str(ROOT / "main.py"),
         "--name",
@@ -97,14 +97,12 @@ def main() -> None:
         "--clean",
         "--add-data",
         f"{ROOT / 'config.yaml'};.",
+        "--add-data",
+        f"{ROOT / 'assets'};assets",
     ]
+    if icon.is_file():
+        args += ["--icon", str(icon)]
     args += collect_nvidia_binaries()
-
-    # faster_whisper는 VAD 모델(assets/silero_vad_v6.onnx)을 패키지 데이터로 갖고 있는데,
-    # PyInstaller의 임포트 분석만으로는 이런 비-코드 리소스 파일을 못 찾는다. 실제로
-    # 이걸 빠뜨렸다가 실행 시 "silero_vad_v6.onnx File doesn't exist" 오류로 처음 빌드가 깨졌음.
-    for src, dest in collect_data_files("faster_whisper"):
-        args += ["--add-data", f"{src};{dest}"]
 
     print(f"nvidia DLL {len(collect_nvidia_binaries()) // 2}개 포함, 빌드 시작...")
     saved = preserve_user_data()
