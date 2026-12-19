@@ -47,11 +47,13 @@ def _save_manifest(path: Path, data: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def record_generation(path: Path, video: Path, cues: list[Cue], config, *, report=None, glossary=None) -> None:
+def record_generation(path: Path, video: Path, cues: list[Cue], config, *, report=None, glossary=None,
+                      output_source_indices: list[int | None] | None = None) -> None:
     """Sidecar is deliberately independent of optional human-readable work logs."""
     video = Path(video)
     stat = video.stat() if video.exists() else None
-    _save_manifest(path, {
+    parsed = _parse(Path(path)).cues
+    metadata = {
         "version": 1, "output_sha256": file_hash(path), "video": str(video.resolve()),
         "video_size": stat.st_size if stat else None,
         "video_mtime_ns": stat.st_mtime_ns if stat else None,
@@ -60,10 +62,32 @@ def record_generation(path: Path, video: Path, cues: list[Cue], config, *, repor
         "bilingual": config.get("subtitle.bilingual", False),
         "glossary": glossary or {},
         "model": config.get("llm.translate_model") if config.get("llm.translate_backend") == "translategemma" else config.get("llm.model"),
-        "source_cues": cues_to_json(cues),
-        "output_times": [[c.start, c.end] for c in _parse(Path(path)).cues],
+        "output_times": [[c.start, c.end] for c in parsed],
         "quality": {"status": report.status, "summary": report.summary()} if report else {},
-    })
+    }
+    if output_source_indices is not None:
+        if not _valid_source_indices(output_source_indices, len(parsed), len(cues)):
+            raise ValueError("생성된 자막과 원문 위치를 연결할 수 없습니다.")
+        # Keep legacy readers safe: only store displayed originals, in first
+        # output order, so a split group can never look like a 1:1 sidecar.
+        groups = {}
+        row_groups = []
+        for index in output_source_indices:
+            assert index is not None  # validated above
+            if index not in groups:
+                groups[index] = len(groups)
+            row_groups.append(groups[index])
+        metadata["source_cues"] = cues_to_json([cues[index] for index in groups])
+        metadata["output_source_indices"] = row_groups
+    else:
+        metadata["source_cues"] = cues_to_json(cues)
+    _save_manifest(path, metadata)
+
+
+def _valid_source_indices(value, output_count: int, source_count: int) -> bool:
+    return isinstance(value, list) and len(value) == output_count and all(
+        type(index) is int and 0 <= index < source_count for index in value
+    )
 
 
 @dataclass
@@ -80,6 +104,16 @@ class SubtitleEntry:
     metadata: dict = field(default_factory=dict)
     issues: list[tuple[int, str]] = field(default_factory=list)
     note: str = ""
+    provenance_cues: list[Cue] = field(default_factory=list)
+    output_source_indices: list[int] = field(default_factory=list)
+
+    def source_for_row(self, row: int) -> Cue | None:
+        """Original for display only; source_cues is reserved for safe row retranslation."""
+        if 0 <= row < len(self.output_source_indices):
+            return self.provenance_cues[self.output_source_indices[row]]
+        if 0 <= row < len(self.source_cues):
+            return self.source_cues[row]
+        return None
 
 
 def _seconds(value: str) -> float:
@@ -227,7 +261,7 @@ def inspect_subtitle(path: Path, config, *, legacy: bool = True, cancel_check=No
             metadata = json.loads(sidecar.read_text(encoding="utf-8"))
             if metadata.get("version") != 1:
                 raise ValueError("생성 이력 버전 오류")
-            entry.source_cues = cues_from_json(metadata["source_cues"])
+            originals = cues_from_json(metadata["source_cues"])
             entry.metadata = metadata
             entry.confirmed = metadata.get("output_sha256") == entry.digest
             entry.origin = "생성 확인" if entry.confirmed else "수정됨"
@@ -235,8 +269,28 @@ def inspect_subtitle(path: Path, config, *, legacy: bool = True, cancel_check=No
             if len(output_times) != len(entry.cues) or any(
                 len(times) != 2 or abs(c.start - times[0]) > .011 or abs(c.end - times[1]) > .011
                 for c, times in zip(entry.cues, output_times)):
-                entry.source_cues = []
                 entry.note = "자막 구간이 생성 이력과 달라 원문을 줄별로 연결할 수 없습니다. 전체 재생성을 이용하세요."
+            elif "output_source_indices" in metadata:
+                indices = metadata["output_source_indices"]
+                if not _valid_source_indices(indices, len(entry.cues), len(originals)):
+                    entry.note = "생성 이력의 원문 위치가 올바르지 않습니다. 전체 재생성을 이용하세요."
+                else:
+                    entry.provenance_cues = originals
+                    entry.output_source_indices = indices
+                    mapped = [originals[index] for index in indices]
+                    if len(set(indices)) != len(indices):
+                        entry.note = "분할된 자막의 원문을 확인할 수 있습니다. 번역을 다시 만들려면 전체 재생성을 이용하세요."
+                    elif len({cue.id for cue in mapped}) != len(mapped):
+                        entry.note = "원문 번호가 중복되어 줄별 재번역을 할 수 없습니다. 전체 재생성을 이용하세요."
+                    else:
+                        entry.source_cues = mapped
+            elif len(originals) == len(entry.cues):
+                if len({cue.id for cue in originals}) == len(originals):
+                    entry.source_cues = originals
+                else:
+                    entry.note = "이전 생성 이력의 원문 번호가 중복되어 줄을 안전하게 연결할 수 없습니다. 전체 재생성을 이용하세요."
+            elif originals:
+                entry.note = "원문이 보관돼 있지만 이전 생성 이력에는 분할 위치가 없습니다. 전체 재생성을 이용하세요."
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             entry.confirmed = False
             entry.origin = "출처 불명"

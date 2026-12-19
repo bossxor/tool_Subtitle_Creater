@@ -214,7 +214,7 @@ class SubtitleReviewDialog(QDialog):
             check.setCheckState(checked.get(key, Qt.Checked if entry.confirmed and entry.editable else Qt.Unchecked))
             self.files.setItem(row, 0, check)
             for col, text in enumerate((entry.path.name, entry.origin,
-                                        "있음" if entry.source_cues else "없음",
+                                        "있음" if entry.source_cues else "보기 가능" if entry.provenance_cues else "없음",
                                         f"문자 검사 {len(entry.issues)}줄 · 의미 미검증" + (" · 읽기 전용" if not entry.editable else "")), 1):
                 item = QTableWidgetItem(text)
                 item.setToolTip(str(entry.path) if col == 1 else entry.note or text)
@@ -248,7 +248,8 @@ class SubtitleReviewDialog(QDialog):
             check.setFlags(Qt.ItemIsEnabled | (Qt.ItemIsUserCheckable if candidate else Qt.NoItemFlags))
             check.setCheckState(Qt.Checked if candidate and candidate[1] else Qt.Unchecked)
             self.changes.setItem(row, 0, check)
-            source = entry.source_cues[row].text if entry.source_cues else ""
+            original = entry.source_for_row(row)
+            source = original.text if original is not None else ""
             values = (f"{cue.start:.2f}–{cue.end:.2f}", source, cue.text,
                       candidate[0] if candidate else "", "변경 후보" if candidate else issues.get(row, "검사상 이상 없음 · 의미 미검증"))
             for col, text in enumerate(values, 1):

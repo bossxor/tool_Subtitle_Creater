@@ -491,10 +491,11 @@ def stage_write(
 
         paths: list[Path] = []
         _write_all(display, stem, target_lang, paths)
-        source_for_output = [c for c in cues if translations[v].get(c.id, c.text).strip()]
+        output_source_indices = [c.source_index for c in display]
         for output in paths:
             try:
-                record_generation(output, v, source_for_output, config, report=(reports or {}).get(v), glossary=glossary)
+                record_generation(output, v, cues, config, report=(reports or {}).get(v), glossary=glossary,
+                                  output_source_indices=output_source_indices)
             except (OSError, ValueError, TypeError):
                 logger.exception("생성 이력을 저장하지 못했습니다: %s", output)
                 if worklog:

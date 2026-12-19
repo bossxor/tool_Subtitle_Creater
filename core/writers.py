@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import html
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import zip_longest
 from pathlib import Path
 
@@ -18,6 +18,7 @@ class DisplayCue:
     start: float
     end: float
     text: str
+    source_index: int | None = field(default=None, compare=False, repr=False)
 
 
 def _wrapped_pages(text: str, width: int, lines_per_page: int) -> list[str]:
@@ -52,7 +53,7 @@ def build_display_cues(
     max_cps = config.get("subtitle.max_cps", 15)
 
     entries = []
-    for c in sorted(cues, key=lambda c: c.start):
+    for source_index, c in sorted(enumerate(cues), key=lambda entry: entry[1].start):
         raw_text = text_by_id.get(c.id, c.text)
         source = source_text_by_id.get(c.id, "") if source_text_by_id else ""
         if source and raw_text.strip() and max_lines >= 2:
@@ -66,13 +67,13 @@ def build_display_cues(
             pages = _wrapped_pages(raw_text, max_chars, max_lines)
             pages += _wrapped_pages(source, max_chars, max_lines)
         if pages:
-            entries.append((c, pages))
+            entries.append((c, pages, source_index))
 
     display: list[DisplayCue] = []
     # All output formats have at least 10 ms resolution. If cues start too
     # close together, shift the later cue rather than emit zero-length frames.
     tick = 0.01
-    for i, (c, pages) in enumerate(entries):
+    for i, (c, pages, source_index) in enumerate(entries):
         start = max(0.0, c.start, display[-1].end if display else 0.0)
         duration = max(0.0, c.end - c.start) / len(pages)
         desired = [
@@ -90,7 +91,7 @@ def build_display_cues(
                 desired = [tick + (span - tick) * factor for span in desired]
         for page, span in zip(pages, desired):
             end = start + span
-            display.append(DisplayCue(start=start, end=end, text=page))
+            display.append(DisplayCue(start=start, end=end, text=page, source_index=source_index))
             start = end
     return display
 
