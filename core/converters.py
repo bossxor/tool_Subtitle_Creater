@@ -8,7 +8,7 @@ from pathlib import Path
 from core.encoding_fix import detect_and_decode
 from core.writers import DisplayCue, write_ass, write_smi, write_srt
 
-_SYNC_RE = re.compile(r"<SYNC[^>]*Start\s*=\s*\"?(\d+)\"?[^>]*>", re.IGNORECASE)
+_SYNC_RE = re.compile(r"""<SYNC\b[^>]*?\sStart\s*=\s*["']?(\d+)(?=["'\s/>])[^>]*>""", re.IGNORECASE)
 _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
 
