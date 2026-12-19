@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from core.audio import extract_audio
-from core.errors import PipelineCancelled
+from core.errors import OutputCollisionError, PipelineCancelled
 from core.llm import LlamaServer
 from core.segmenter import Cue, build_cues, cues_from_json, cues_to_json
 from core.stt import STTEngine, confidence_summary, words_from_json, words_to_json
@@ -124,12 +124,20 @@ def predict_output_paths(videos: list[str | Path], out_dir: str | Path, config) 
     source_lang = config.get("source_language", "ja")
 
     result: dict[Path, list[Path]] = {}
+    owners: dict[Path, Path] = {}
     for v in videos:
         v = Path(v)
         stem = v.stem
         paths = [out_dir / f"{stem}.{target_lang}.{ext}" for ext in formats]
         if emit_source and source_lang != target_lang:
             paths += [out_dir / f"{stem}.{source_lang}.{ext}" for ext in formats]
+        for path in paths:
+            owner = owners.setdefault(path, v)
+            if owner != v:
+                raise OutputCollisionError(
+                    f"두 영상의 자막 저장 이름이 같습니다: {path.name}\n\n{owner}\n{v}\n\n"
+                    "영상 이름을 다르게 바꾸거나, 저장 폴더를 나누어 한 편씩 실행해 주세요."
+                )
         result[v] = paths
     return result
 
@@ -526,6 +534,7 @@ def run_batch(
     다음 안전 지점(영상 단위, 번역은 배치 단위)에서 PipelineCancelled를 던진다.
     """
     videos = [Path(v) for v in videos]
+    predict_output_paths(videos, out_dir, config)  # Reject collisions before work or file writes.
     reports = reports if reports is not None else {}
     tracker = ProgressTracker(total_videos=len(videos), on_fraction=progress_fraction_cb)
 

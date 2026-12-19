@@ -40,6 +40,41 @@ class ReviewGuiTests(unittest.TestCase):
             time.sleep(.005)
         self.assertIsNone(dialog.worker)
 
+    def test_rescan_replaces_changed_snapshot_but_keeps_other_pending_decisions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config.load()
+            paths = [Path(tmp) / f"{n}.srt" for n in range(2)]
+            video = Path(tmp) / "source.mp4"
+            video.touch()
+            for path in paths:
+                write_srt([DisplayCue(0, 2, "원래 자막")], path)
+                record_generation(path, video, [Cue(0, 0, 2, "source")], config)
+            dialog = SubtitleReviewDialog(config)
+            dialog.scan(paths)
+            self.wait_worker(dialog)
+            for path in paths:
+                dialog.previews[path] = {0: ("후보", False)}
+                dialog.preview_glossaries[path] = {0: {"source": "용어"}}
+            dialog.files.item(0, 0).setCheckState(Qt.Unchecked)
+            emitted = []
+            dialog.regenerate.connect(emitted.append)
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.No) as ask:
+                dialog.regenerate_btn.click()
+            self.assertEqual(ask.call_args.args[-1], QMessageBox.No)
+            self.assertEqual(emitted, [])
+            write_srt([DisplayCue(0, 2, "새 자막")], paths[0])
+            dialog.scan([*paths, paths[0]])
+            self.wait_worker(dialog)
+            self.assertEqual([e.path for e in dialog.entries], paths)
+            self.assertEqual(dialog.entries[0].cues[0].text, "새 자막")
+            self.assertEqual(dialog.files.item(0, 0).checkState(), Qt.Unchecked)
+            self.assertEqual(dialog.previews, {paths[1]: {0: ("후보", False)}})
+            self.assertEqual(dialog.preview_glossaries, {paths[1]: {0: {"source": "용어"}}})
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                dialog.regenerate_btn.click()
+            self.assertEqual(emitted, [[str(video)]])
+            dialog.deleteLater()
+
     def test_scan_preview_apply_preserves_original_until_apply(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from core.config import Config, DEFAULT_CONFIG_PATH
+from core.errors import OutputCollisionError
 from core.pipeline import run_batch
 
 
@@ -55,7 +56,11 @@ def main(argv=None) -> int:
         return 1
 
     reports = {}
-    outputs = run_batch(args.videos, args.out_dir, config, glossary=glossary, reports=reports)
+    try:
+        outputs = run_batch(args.videos, args.out_dir, config, glossary=glossary, reports=reports)
+    except OutputCollisionError as error:
+        logging.error("%s", error)
+        return 1
 
     print("\n=== 완료 ===")
     for video, paths in outputs.items():

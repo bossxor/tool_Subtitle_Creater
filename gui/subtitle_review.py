@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.errors import PipelineCancelled
-from core.subtitle_review import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, apply_changes, inspect_subtitle, glossary_for_row
+from core.subtitle_review import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, apply_changes, file_hash, inspect_subtitle, glossary_for_row
 from core.writers import wrap_lines
 
 
@@ -253,17 +253,22 @@ class SubtitleReviewDialog(QDialog):
             self._start(job, self._scanned)
 
     def _inspect(self, paths, cancel, progress):
-        known = {e.path.resolve() for e in self.entries}
+        known = {e.path.resolve(): e for e in self.entries}
+        seen = set()
         entries, errors = [], []
         for i, path in enumerate(paths):
             if cancel():
                 raise PipelineCancelled()
-            if path.resolve() in known:
+            key = path.resolve()
+            if key in seen:
                 continue
+            seen.add(key)
             progress(f"자막 검사 {i + 1}/{len(paths)} · {path.name}")
             try:
-                entries.append(inspect_subtitle(path, self.config, cancel_check=cancel))
-                known.add(path.resolve())
+                previous = known.get(key)
+                if previous is not None and file_hash(path) == previous.digest:
+                    continue
+                entries.append(inspect_subtitle(previous.path if previous else path, self.config, cancel_check=cancel))
             except PipelineCancelled:
                 raise
             except Exception as error:
@@ -275,9 +280,19 @@ class SubtitleReviewDialog(QDialog):
 
     def _scanned(self, result):
         entries, errors = result
-        self.entries.extend(entries)
+        positions = {entry.path: index for index, entry in enumerate(self.entries)}
+        refreshed = 0
+        for entry in entries:
+            if entry.path in positions:
+                self.entries[positions[entry.path]] = entry
+                self.previews.pop(entry.path, None)
+                self.preview_glossaries.pop(entry.path, None)
+                refreshed += 1
+            else:
+                self.entries.append(entry)
         self._fill_files()
         self.status.setText(f"총 {len(self.entries)}개 · 생성 확인 {sum(e.confirmed for e in self.entries)}개 · 읽기 실패 {len(errors)}개"
+                            + (f" · 변경된 {refreshed}개 다시 검사 완료 (이전 후보 제외)" if refreshed else "")
                             + ("\n" + "\n".join(errors[:5]) if errors else ""))
 
     def _fill_files(self):
@@ -499,6 +514,8 @@ class SubtitleReviewDialog(QDialog):
                 videos.append(str(path))
         if not videos:
             self.status.setText("선택한 자막에 원본 영상이 연결되어 있지 않습니다. '원본 영상 연결'을 이용해 주세요.")
+            return
+        if not self._confirm_discard_candidates():
             return
         self.regenerate.emit(list(dict.fromkeys(videos)))
         self.accept()

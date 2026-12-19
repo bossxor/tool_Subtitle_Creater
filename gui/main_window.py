@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.config import ROOT as APP_ROOT, Config, DEFAULT_CONFIG_PATH
+from core.errors import OutputCollisionError
 from core.pipeline import predict_output_paths
 from core.setup_assets import list_missing, TRANSLATE_FILE, TRANSLATE_QUALITY_FILE
 from core.worklog import LOG_FILENAME
@@ -759,7 +760,11 @@ class MainWindow(QMainWindow):
         config = self._build_config()
         glossary = self._collect_glossary()
 
-        predicted = predict_output_paths(videos, out_dir, config)
+        try:
+            predicted = predict_output_paths(videos, out_dir, config)
+        except OutputCollisionError as error:
+            QMessageBox.warning(self, "자막 저장 이름 중복", str(error))
+            return
         existing_files = [p for paths in predicted.values() for p in paths if p.exists()]
         if existing_files:
             names = "\n".join(f"- {p.name}" for p in existing_files)

@@ -91,6 +91,48 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(len(plan.convert_jobs), 1)
         self.assertEqual(plan.convert_jobs[0].smi_path, subtitle)
 
+    def test_rescan_revokes_previous_original_deletion_choice(self):
+        picker = self.picker()
+        picker.select_btn.click()
+        picker.delete_chk.click()
+        self.assertTrue(picker.delete_chk.isChecked())
+        picker.rescan_btn.click()
+        for _ in range(100):
+            if picker.worker is None:
+                break
+            self.wait_events()
+        self.assertIsNone(picker.worker)
+        picker.select_btn.click()
+        self.assertTrue(picker.delete_chk.isEnabled())
+        self.assertFalse(picker.delete_chk.isChecked())
+
+    def test_start_blocks_two_videos_targeting_one_subtitle_before_setup(self):
+        other = self.root / "second" / "new.mkv"
+        other.parent.mkdir()
+        other.touch()
+        win = MainWindow()
+        self.addCleanup(win.close)
+        win._add_files([str(self.videos[0]), str(other)])
+        win.out_dir_edit.setText(str(self.out))
+        with patch("gui.main_window.QMessageBox.warning") as warning, \
+             patch("gui.main_window.list_missing", side_effect=AssertionError("asset setup reached before collision warning")) as assets:
+            win.start_btn.click()
+        assets.assert_not_called()
+        message = warning.call_args.args[2]
+        self.assertIn(str(self.videos[0]), message)
+        self.assertIn(str(other), message)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_cli_refuses_conflicting_destinations_without_writing(self):
+        from core.cli import main
+        other = self.root / "new.mkv"
+        other.touch()
+        with self.assertLogs(level="ERROR") as messages:
+            status = main(["--videos", str(self.videos[0]), str(other), "--out-dir", str(self.out)])
+        self.assertEqual(status, 1)
+        self.assertIn(str(other), messages.output[0])
+        self.assertEqual(list(self.out.iterdir()), [])
+
     def test_picker_starts_with_no_tasks_selected(self):
         picker = self.picker()
         self.assertEqual(len(picker.entries), 3)

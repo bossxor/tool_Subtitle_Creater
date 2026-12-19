@@ -248,6 +248,8 @@ class FolderPickerDialog(QDialog):
         self.apply_btn.setText(f"선택한 작업 적용 · {total}개")
         self.apply_btn.setEnabled(total > 0 and self.worker is None)
         self.ai_chk.setEnabled(bool(plan.convert_jobs))
+        if not plan.convert_jobs:
+            self.delete_chk.setChecked(False)
         self.delete_chk.setEnabled(bool(plan.convert_jobs))
         self.select_btn.setEnabled(self.worker is None)
         self.clear_btn.setEnabled(self.worker is None)
