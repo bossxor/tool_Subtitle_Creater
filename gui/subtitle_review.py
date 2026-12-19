@@ -16,6 +16,28 @@ from core.subtitle_review import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, apply_ch
 from core.writers import wrap_lines
 
 
+def _file_labels(entries):
+    """Distinguish duplicate basenames with the shortest useful folder suffix."""
+    groups = {}
+    labels = {}
+    for entry in entries:
+        path = entry.path
+        groups.setdefault(path.name.casefold(), []).append(path)
+        labels[path] = path.name
+    for paths in groups.values():
+        if len(paths) < 2:
+            continue
+        parts = [path.parent.resolve().parts for path in paths]
+        for i, path in enumerate(paths):
+            for depth in range(1, len(parts[i]) + 1):
+                folder = Path(*parts[i][-depth:])
+                if all(i == j or str(folder).casefold() != str(Path(*other[-depth:])).casefold()
+                       for j, other in enumerate(parts)):
+                    break
+            labels[path] = f"{path.name}\n{folder}"
+    return labels
+
+
 class ReviewWorker(QThread):
     progress = Signal(str)
     result = Signal(object)
@@ -130,7 +152,7 @@ class SubtitleReviewDialog(QDialog):
         self.status.setTextFormat(Qt.PlainText)
         footer.addWidget(self.status, 1)
         self.cancel_btn = QPushButton("닫기")
-        self.cancel_btn.clicked.connect(self.reject)
+        self.cancel_btn.clicked.connect(self._cancel_or_close)
         footer.addWidget(self.cancel_btn)
         layout.addLayout(footer)
 
@@ -187,7 +209,8 @@ class SubtitleReviewDialog(QDialog):
             button.setEnabled(False)
         self.files.setEnabled(False)
         self.changes.setEnabled(False)
-        self.cancel_btn.setText("취소")
+        self.cancel_btn.setText("작업 취소")
+        self.cancel_btn.setEnabled(True)
         self.worker.progress.connect(self.status.setText)
         self.worker.result.connect(done)
         self.worker.failed.connect(self.status.setText)
@@ -206,6 +229,7 @@ class SubtitleReviewDialog(QDialog):
         self._update_translation_action()
         self._update_details_action()
         self.cancel_btn.setText("닫기")
+        self.cancel_btn.setEnabled(True)
         if self._close_pending:
             super().reject()
 
@@ -261,6 +285,9 @@ class SubtitleReviewDialog(QDialog):
                    for row in range(self.files.rowCount()) if self.files.item(row, 0) is not None}
         self.files.blockSignals(True)
         self.files.setRowCount(len(self.entries))
+        labels = _file_labels(self.entries)
+        row_height = self.files.verticalHeader().defaultSectionSize()
+        line_spacing = self.files.fontMetrics().lineSpacing()
         for row, entry in enumerate(self.entries):
             check = QTableWidgetItem()
             check.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
@@ -268,7 +295,9 @@ class SubtitleReviewDialog(QDialog):
             check.setData(Qt.UserRole, key)
             check.setCheckState(checked.get(key, Qt.Checked if entry.confirmed and entry.editable else Qt.Unchecked))
             self.files.setItem(row, 0, check)
-            for col, text in enumerate((entry.path.name, entry.origin,
+            label = labels[entry.path]
+            self.files.setRowHeight(row, row_height + line_spacing if "\n" in label else row_height)
+            for col, text in enumerate((label, entry.origin,
                                         "있음" if entry.source_cues else "보기 가능" if entry.provenance_cues else "없음",
                                         f"문자 검사 {len(entry.issues)}줄 · 의미 미검증" + (" · 읽기 전용" if not entry.editable else "")), 1):
                 item = QTableWidgetItem(text)
@@ -474,11 +503,38 @@ class SubtitleReviewDialog(QDialog):
         self.regenerate.emit(list(dict.fromkeys(videos)))
         self.accept()
 
-    def reject(self):
+    def _request_worker_cancel(self):
+        self.worker.requestInterruption()
+        self.cancel_btn.setEnabled(False)
+        self.status.setText("작업 취소 요청 중… 진행 중인 요청이 끝나면 중단합니다.")
+
+    def _cancel_or_close(self):
         if self.worker is not None:
-            self.worker.requestInterruption()
-            self.status.setText("취소 요청 중… 모델 요청이 끝나면 멈춥니다.")
+            self._request_worker_cancel()
+        else:
+            self.reject()
+
+    def _confirm_discard_candidates(self):
+        count = sum(len(changes) for changes in self.previews.values())
+        if not count:
+            return True
+        invoker = self.focusWidget()
+        discard = QMessageBox.question(
+            self, "적용하지 않은 번역 후보",
+            f"적용하지 않은 번역 후보가 {count}줄 있습니다. 창을 닫으면 후보와 선택 내역이 저장되지 않습니다. 닫을까요?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes
+        if not discard and invoker is not None and self.isVisible() and invoker.isEnabled():
+            self.activateWindow()
+            invoker.setFocus(Qt.OtherFocusReason)
+        return discard
+
+    def reject(self):
+        if self._close_pending or not self._confirm_discard_candidates():
+            return
+        if self.worker is not None:
             self._close_pending = True
+            self._request_worker_cancel()
             return
         super().reject()
 
