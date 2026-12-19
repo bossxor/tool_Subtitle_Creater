@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import textwrap
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 
-from core.segmenter import Cue
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from core.segmenter import Cue
 
 
 @dataclass
@@ -15,32 +19,22 @@ class DisplayCue:
     text: str
 
 
+def _wrapped_pages(text: str, width: int, lines_per_page: int) -> list[str]:
+    lines = textwrap.wrap(
+        " ".join(text.split()), width=max(1, width),
+        break_long_words=True, break_on_hyphens=False,
+    )
+    count = max(1, lines_per_page)
+    return ["\n".join(lines[i : i + count]) for i in range(0, len(lines), count)]
+
+
 def wrap_lines(text: str, max_chars_per_line: int, max_lines: int) -> str:
-    text = " ".join(text.split())  # 개행/중복 공백 정리
-    if not text:
-        return text
-    lines = textwrap.wrap(text, width=max_chars_per_line, break_long_words=True, break_on_hyphens=False)
-    if not lines:
-        return text
-    if len(lines) <= max_lines:
-        return "\n".join(lines)
-    head = lines[: max_lines - 1]
-    tail = " ".join(lines[max_lines - 1 :])
-    return "\n".join(head + [tail])
+    """Wrap content without inserting spaces into words or dropping overflow."""
+    return "\n".join(_wrapped_pages(text, max_chars_per_line, max_lines))
 
 
 def _visible_char_count(text: str) -> int:
     return len(text.replace("\n", "").replace(" ", ""))
-
-
-def _compose_bilingual(ko_text: str, source_text: str, max_chars_per_line: int, max_lines: int) -> str:
-    """번역문(위, 줄바꿈 적용)과 원문(아래, 한 줄로 요약)을 한 cue에 같이 담는다."""
-    ko_wrapped = wrap_lines(ko_text, max_chars_per_line, max_lines)
-    src_line = " ".join(source_text.split())
-    limit = max_chars_per_line * 2
-    if len(src_line) > limit:
-        src_line = src_line[: limit - 1] + "…"
-    return f"{ko_wrapped}\n{src_line}" if src_line else ko_wrapped
 
 
 def build_display_cues(
@@ -49,44 +43,54 @@ def build_display_cues(
     config,
     source_text_by_id: dict[int, str] | None = None,
 ) -> list[DisplayCue]:
-    """cue의 원 타임스탬프(start/end)는 유지하되, 표시 시간을 자막 규격(CPS, 최소/최대)에 맞춰 조정한다.
-
-    source_text_by_id를 주면 이중 자막(번역 위 + 원문 아래)으로 합성한다.
-    """
+    """Split overflow into consecutive screens and keep their timing non-overlapping."""
     max_lines = config.get("subtitle.max_lines", 2)
     max_chars = config.get("subtitle.max_chars_per_line", 20)
     min_sec = config.get("subtitle.min_display_sec", 1.0)
     max_sec = config.get("subtitle.max_display_sec", 7.0)
     max_cps = config.get("subtitle.max_cps", 15)
-    min_gap = 0.05
 
-    ordered = sorted(cues, key=lambda c: c.start)
-    display: list[DisplayCue] = []
-    for i, c in enumerate(ordered):
+    entries = []
+    for c in sorted(cues, key=lambda c: c.start):
         raw_text = text_by_id.get(c.id, c.text)
-        if source_text_by_id is not None:
-            wrapped = _compose_bilingual(raw_text, source_text_by_id.get(c.id, ""), max_chars, max_lines)
+        source = source_text_by_id.get(c.id, "") if source_text_by_id else ""
+        if source and raw_text.strip() and max_lines >= 2:
+            translation = _wrapped_pages(raw_text, max_chars, max_lines - 1)
+            originals = _wrapped_pages(source, max_chars, 1)
+            pages = [
+                "\n".join(page for page in pair if page)
+                for pair in zip_longest(translation, originals, fillvalue="")
+            ]
         else:
-            wrapped = wrap_lines(raw_text, max_chars, max_lines)
-        if not wrapped:
-            continue
+            pages = _wrapped_pages(raw_text, max_chars, max_lines)
+            pages += _wrapped_pages(source, max_chars, max_lines)
+        if pages:
+            entries.append((c, pages))
 
-        start = c.start
-        end = c.end
-        dur = end - start
-
-        char_count = _visible_char_count(wrapped)
-        ideal_dur = char_count / max_cps if max_cps > 0 else dur
-        needed = max(dur, min_sec, ideal_dur)
-        needed = min(needed, max_sec)
-
-        next_start = ordered[i + 1].start if i + 1 < len(ordered) else None
-        limit = (next_start - min_gap) if next_start is not None else start + needed
-        end = min(start + needed, limit) if limit > start else start + min(needed, dur if dur > 0 else min_sec)
-        if end <= start:
-            end = start + min(0.5, max(min_sec, dur))
-
-        display.append(DisplayCue(start=start, end=end, text=wrapped))
+    display: list[DisplayCue] = []
+    # All output formats have at least 10 ms resolution. If cues start too
+    # close together, shift the later cue rather than emit zero-length frames.
+    tick = 0.01
+    for i, (c, pages) in enumerate(entries):
+        start = max(0.0, c.start, display[-1].end if display else 0.0)
+        duration = max(0.0, c.end - c.start) / len(pages)
+        desired = [
+            max(tick, min(max_sec, max(duration, min_sec,
+                _visible_char_count(page) / max_cps if max_cps > 0 else 0.0)))
+            for page in pages
+        ]
+        next_start = entries[i + 1][0].start if i + 1 < len(entries) else None
+        if next_start is not None:
+            available = max(tick * len(pages), next_start - start)
+            total = sum(desired)
+            if available < total:
+                # Preserve a representable interval for every page.
+                factor = (available - tick * len(pages)) / (total - tick * len(pages))
+                desired = [tick + (span - tick) * factor for span in desired]
+        for page, span in zip(pages, desired):
+            end = start + span
+            display.append(DisplayCue(start=start, end=end, text=page))
+            start = end
     return display
 
 
@@ -135,10 +139,11 @@ def write_smi(cues: list[DisplayCue], path: Path, encoding: str = "utf-8-sig", l
         "</HEAD>",
         "<BODY>",
     ]
-    for c in cues:
+    for index, c in enumerate(cues):
         text_html = c.text.replace("\n", "<br>")
         parts.append(f"<SYNC Start={_smi_ms(c.start)}><P Class={lang_class}>{text_html}")
-        parts.append(f"<SYNC Start={_smi_ms(c.end)}><P Class={lang_class}>&nbsp;")
+        if index + 1 == len(cues) or _smi_ms(c.end) < _smi_ms(cues[index + 1].start):
+            parts.append(f"<SYNC Start={_smi_ms(c.end)}><P Class={lang_class}>&nbsp;")
     parts.append("</BODY></SAMI>")
     path.write_text("\n".join(parts), encoding=encoding, errors="replace")
 
