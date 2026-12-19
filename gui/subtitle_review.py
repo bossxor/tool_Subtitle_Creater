@@ -4,9 +4,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
-    QLabel, QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView,
+    QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -46,8 +47,8 @@ class SubtitleReviewDialog(QDialog):
         self.worker = None
         self._close_pending = False
         self.setWindowTitle("기존 자막 검사 · 선택 업데이트")
-        self.resize(1180, 780)
-        self.setMinimumSize(900, 600)
+        self.setMinimumSize(600, 440)
+        self._size_for_screen(self, 1180, 780)
         layout = QVBoxLayout(self)
         heading = QLabel("기존 자막에서 고칠 부분을 확인하세요")
         heading.setStyleSheet("font-size: 20px; font-weight: 700;")
@@ -85,13 +86,22 @@ class SubtitleReviewDialog(QDialog):
         self.detail_label.setTextFormat(Qt.PlainText)
         details.addWidget(self.detail_label)
         self.changes = QTableWidget(0, 6)
-        self.changes.setHorizontalHeaderLabels(["적용", "시간", "일본어 원문", "현재 자막", "새 번역", "판정"])
+        self.changes.setHorizontalHeaderLabels(["적용", "시간", "원문", "현재 자막", "새 번역", "판정"])
+        self.changes.setTabKeyNavigation(False)
         self.changes.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.changes.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.changes.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         self.changes.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
         self.changes.itemChanged.connect(self._change_checked)
         details.addWidget(self.changes)
+        preview_actions = QHBoxLayout()
+        self.details_btn = QPushButton("선택한 줄 크게 보기…")
+        self.details_btn.setEnabled(False)
+        self.details_btn.clicked.connect(self._show_row_details)
+        self.changes.currentCellChanged.connect(lambda *_: self._update_details_action())
+        preview_actions.addStretch()
+        preview_actions.addWidget(self.details_btn)
+        details.addLayout(preview_actions)
         splitter.addWidget(detail)
         splitter.setSizes([240, 400])
         layout.addWidget(splitter, 1)
@@ -108,6 +118,12 @@ class SubtitleReviewDialog(QDialog):
         self.regenerate_btn.clicked.connect(self._regenerate)
         self.apply_btn.clicked.connect(self._apply)
         layout.addLayout(actions)
+        self.translate_hint = QLabel()
+        self.translate_hint.setWordWrap(True)
+        self.translate_hint.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.translate_hint)
+        self.files.itemChanged.connect(lambda item: self._update_translation_action() if item.column() == 0 else None)
+        self._update_translation_action()
         footer = QHBoxLayout()
         self.status = QLabel("자막을 추가해 주세요. 출처 불명·수정된 파일은 자동 선택하지 않습니다.")
         self.status.setWordWrap(True)
@@ -118,9 +134,45 @@ class SubtitleReviewDialog(QDialog):
         footer.addWidget(self.cancel_btn)
         layout.addLayout(footer)
 
+    @staticmethod
+    def _size_for_screen(dialog, width, height):
+        screen = dialog.screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = min(width, max(1, available.width() - 24))
+            height = min(height, max(1, available.height() - 32))
+        dialog.resize(width, height)
+
     def _selected(self):
         return [entry for row, entry in enumerate(self.entries)
-                if self.files.item(row, 0).checkState() == Qt.Checked]
+                if (item := self.files.item(row, 0)) is not None and item.checkState() == Qt.Checked]
+
+    @staticmethod
+    def _translation_block(entry):
+        if not entry.editable:
+            return "읽기 전용 자막"
+        if entry.metadata.get("bilingual"):
+            return "이중 자막"
+        if not entry.source_cues:
+            return "분할·중복 원문은 보기만 가능" if entry.provenance_cues else "줄별 원문 없음"
+        return None
+
+    def _update_translation_action(self):
+        selected = self._selected()
+        blocked = [reason for entry in selected if (reason := self._translation_block(entry))]
+        eligible = len(selected) - len(blocked)
+        self.translate_btn.setEnabled(self.worker is None and eligible > 0)
+        if not selected:
+            text = "번역 후보를 만들 파일에 체크하세요."
+        elif not blocked:
+            text = f"선택한 {eligible}개 파일의 번역 후보를 만들 수 있습니다."
+        else:
+            reasons = " · ".join(dict.fromkeys(blocked))
+            if eligible:
+                text = f"{eligible}개는 번역 가능 · {len(blocked)}개는 제외: {reasons}."
+            else:
+                text = f"선택한 파일은 줄별로 번역할 수 없습니다: {reasons}. 필요하면 전체 재생성을 이용하세요."
+        self.translate_hint.setText(text)
 
     def _current(self):
         row = self.files.currentRow()
@@ -131,7 +183,7 @@ class SubtitleReviewDialog(QDialog):
             return
         self.worker = ReviewWorker(job, self)
         for button in (self.add_btn, self.folder_btn, self.translate_btn, self.link_btn,
-                       self.regenerate_btn, self.apply_btn, self.confirmed_btn):
+                       self.regenerate_btn, self.apply_btn, self.confirmed_btn, self.details_btn):
             button.setEnabled(False)
         self.files.setEnabled(False)
         self.changes.setEnabled(False)
@@ -145,12 +197,14 @@ class SubtitleReviewDialog(QDialog):
     def _stopped(self):
         worker, self.worker = self.worker, None
         worker.deleteLater()
-        for button in (self.add_btn, self.folder_btn, self.translate_btn, self.link_btn,
+        for button in (self.add_btn, self.folder_btn, self.link_btn,
                        self.regenerate_btn, self.confirmed_btn):
             button.setEnabled(True)
         self.files.setEnabled(True)
         self.changes.setEnabled(True)
         self.apply_btn.setEnabled(bool(self.previews))
+        self._update_translation_action()
+        self._update_details_action()
         self.cancel_btn.setText("닫기")
         if self._close_pending:
             super().reject()
@@ -205,6 +259,7 @@ class SubtitleReviewDialog(QDialog):
     def _fill_files(self):
         checked = {self.files.item(row, 0).data(Qt.UserRole): self.files.item(row, 0).checkState()
                    for row in range(self.files.rowCount()) if self.files.item(row, 0) is not None}
+        self.files.blockSignals(True)
         self.files.setRowCount(len(self.entries))
         for row, entry in enumerate(self.entries):
             check = QTableWidgetItem()
@@ -219,6 +274,8 @@ class SubtitleReviewDialog(QDialog):
                 item = QTableWidgetItem(text)
                 item.setToolTip(str(entry.path) if col == 1 else entry.note or text)
                 self.files.setItem(row, col, item)
+        self.files.blockSignals(False)
+        self._update_translation_action()
         self.files.resizeColumnToContents(0)
         self.files.resizeColumnToContents(2)
         self.files.resizeColumnToContents(3)
@@ -230,12 +287,52 @@ class SubtitleReviewDialog(QDialog):
         for row, entry in enumerate(self.entries):
             self.files.item(row, 0).setCheckState(Qt.Checked if entry.confirmed and entry.editable else Qt.Unchecked)
 
+    def _update_details_action(self):
+        entry = self._current()
+        self.details_btn.setEnabled(
+            self.worker is None and entry is not None and 0 <= self.changes.currentRow() < len(entry.cues)
+        )
+
+    def _show_row_details(self):
+        entry = self._current()
+        row = self.changes.currentRow()
+        if entry is None or not 0 <= row < len(entry.cues):
+            return
+        cue = entry.cues[row]
+        original = entry.source_for_row(row)
+        candidate = self.previews.get(entry.path, {}).get(row)
+        invoker = self.focusWidget() or self.details_btn
+        detail = QDialog(self)
+        detail.setWindowTitle(f"{row + 1}번째 자막 · {cue.start:.2f}–{cue.end:.2f}초")
+        self._size_for_screen(detail, 700, 520)
+        body = QVBoxLayout(detail)
+        text = QPlainTextEdit(detail)
+        text.setAccessibleName("선택한 자막 줄의 원문과 번역")
+        text.setReadOnly(True)
+        text.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        text.setPlainText(
+            f"원문\n{original.text if original is not None else '확인할 수 있는 원문이 없습니다.'}\n\n"
+            f"현재 자막\n{cue.text}\n\n"
+            f"새 번역\n{candidate[0] if candidate else '아직 새 번역이 없습니다.'}"
+        )
+        body.addWidget(text)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.button(QDialogButtonBox.Close).setText("닫기")
+        buttons.rejected.connect(detail.reject)
+        body.addWidget(buttons)
+        text.setFocus()
+        detail.exec()
+        if self.isVisible() and self.isAncestorOf(invoker) and invoker.isEnabled():
+            self.activateWindow()
+            invoker.setFocus(Qt.OtherFocusReason)
+
     def _show_preview(self):
         self.changes.blockSignals(True)
         self.changes.setRowCount(0)
         entry = self._current()
         if entry is None:
             self.changes.blockSignals(False)
+            self._update_details_action()
             return
         self.detail_label.setText(str(entry.path) + "\n" + (entry.note or
             ("원문을 사용해 번역을 다시 만들 수 있습니다." if entry.source_cues else "일본어 원문이 없어 문자·형식 검사만 가능합니다. 원본 영상을 연결하면 다시 인식할 수 있습니다.")))
@@ -258,6 +355,9 @@ class SubtitleReviewDialog(QDialog):
                 self.changes.setItem(row, col, item)
         self.changes.resizeRowsToContents()
         self.changes.blockSignals(False)
+        if self.changes.rowCount() > 0 and self.changes.currentRow() < 0:
+            self.changes.setCurrentCell(0, 3)
+        self._update_details_action()
 
     def _change_checked(self, item):
         entry = self._current()
@@ -267,7 +367,7 @@ class SubtitleReviewDialog(QDialog):
 
     def _translate(self):
         selected = self._selected()
-        eligible = [e for e in selected if e.editable and e.source_cues and not e.metadata.get("bilingual")]
+        eligible = [e for e in selected if self._translation_block(e) is None]
         if not eligible:
             self.status.setText("원문이 있고 편집 가능한 파일을 선택해 주세요. 이중 자막·스타일 보존 불가 파일은 전체 재생성을 이용하세요.")
             return
