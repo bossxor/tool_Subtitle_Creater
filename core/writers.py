@@ -1,6 +1,7 @@
 """번역된 cue를 실제 자막 표시 규격(줄바꿈, 표시 시간)에 맞춰 srt/smi로 저장한다."""
 from __future__ import annotations
 
+import html
 import textwrap
 from dataclasses import dataclass
 from itertools import zip_longest
@@ -140,7 +141,7 @@ def write_smi(cues: list[DisplayCue], path: Path, encoding: str = "utf-8-sig", l
         "<BODY>",
     ]
     for index, c in enumerate(cues):
-        text_html = c.text.replace("\n", "<br>")
+        text_html = html.escape(c.text, quote=False).replace("\n", "<br>")
         parts.append(f"<SYNC Start={_smi_ms(c.start)}><P Class={lang_class}>{text_html}")
         if index + 1 == len(cues) or _smi_ms(c.end) < _smi_ms(cues[index + 1].start):
             parts.append(f"<SYNC Start={_smi_ms(c.end)}><P Class={lang_class}>&nbsp;")
@@ -148,10 +149,8 @@ def write_smi(cues: list[DisplayCue], path: Path, encoding: str = "utf-8-sig", l
     path.write_text("\n".join(parts), encoding=encoding, errors="replace")
 
 
-def _ass_timestamp(t: float) -> str:
-    """ASS는 centisecond(1/100초) 단위, H:MM:SS.cc 형식(시간 앞에 0 안 붙임)."""
-    t = max(0.0, t)
-    total_cs = round(t * 100)
+def _ass_timestamp(total_cs: int) -> str:
+    """정수 센티초를 H:MM:SS.cc 형식으로 변환한다."""
     h, rem = divmod(total_cs, 360_000)
     m, rem = divmod(rem, 6_000)
     s, cs = divmod(rem, 100)
@@ -191,9 +190,20 @@ Style: Default,{font_name},{font_size * 2},&H00FFFFFF,&H000000FF,&H00000000,&H64
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""
 
     lines = [header]
+    previous_end = 0.0
+    previous_end_cs = 0
     for c in cues:
+        start_cs = round(max(0.0, c.start) * 100)
+        end_cs = round(max(0.0, c.end) * 100)
+        # Half-tick ties can round a 10ms cue's endpoints to the same
+        # centisecond. Preserve its text and keep originally adjacent cues
+        # ordered after quantization without changing intentional overlaps.
+        if c.start >= previous_end:
+            start_cs = max(start_cs, previous_end_cs)
+        end_cs = max(end_cs, start_cs + 1)
+        previous_end, previous_end_cs = c.end, end_cs
         text = _ass_escape(c.text)
         lines.append(
-            f"Dialogue: 0,{_ass_timestamp(c.start)},{_ass_timestamp(c.end)},Default,,0,0,0,,{text}"
+            f"Dialogue: 0,{_ass_timestamp(start_cs)},{_ass_timestamp(end_cs)},Default,,0,0,0,,{text}"
         )
     path.write_text("\n".join(lines) + "\n", encoding=encoding)
