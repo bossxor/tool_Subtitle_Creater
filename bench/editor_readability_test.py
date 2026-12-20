@@ -47,6 +47,8 @@ class EditorReadabilityTest(unittest.TestCase):
                 self.assertIn("분할", dialog.translate_hint.text())
                 self.assertEqual(dialog.changes.horizontalHeaderItem(2).text(), "원문")
 
+                dialog.detail_toggle.setChecked(True)  # 줄별 비교는 '자세히 보기' 안에 있다
+                self.app.processEvents()
                 dialog.changes.setCurrentCell(0, 3)
                 current = dialog.changes.item(0, 3).text()
                 dialog.changes.setFocus()

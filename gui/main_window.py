@@ -229,23 +229,21 @@ class MainWindow(QMainWindow):
 
         body = QWidget()
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(16, 12, 16, 16)
-        body_layout.setSpacing(12)
+        body_layout.setContentsMargins(22, 14, 22, 20)
+        body_layout.setSpacing(14)
         layout.addWidget(body, 1)
         layout = body_layout
 
         hero = QWidget()
         hero.setObjectName("hero")
         hero_layout = QHBoxLayout(hero)
-        hero_layout.setContentsMargins(24, 18, 24, 18)
+        hero_layout.setContentsMargins(4, 0, 4, 2)
         intro = QVBoxLayout()
-        eyebrow = QLabel(APP_TAGLINE)
-        eyebrow.setObjectName("eyebrow")
+        intro.setSpacing(0)
         title = QLabel(APP_NAME)
         title.setObjectName("heroTitle")
         description = QLabel("영상을 담고 언어만 고르면, 인식부터 번역까지 로컬에서 끝냅니다.")
         description.setObjectName("heroDescription")
-        intro.addWidget(eyebrow)
         intro.addWidget(title)
         intro.addWidget(description)
         hero_layout.addLayout(intro)
@@ -270,8 +268,8 @@ class MainWindow(QMainWindow):
         content.setObjectName("settingsContent")
         self.settings_content = content
         cards = QVBoxLayout(content)
-        cards.setContentsMargins(0, 0, 6, 0)
-        cards.setSpacing(12)
+        cards.setContentsMargins(0, 0, 8, 0)
+        cards.setSpacing(6)
         self.file_section = self._build_file_section()
         self.output_section = self._build_output_section()
         self.options_section = self._build_options_section()
@@ -440,16 +438,14 @@ class MainWindow(QMainWindow):
     # ---------- UI 구성 ----------
 
     def _build_file_section(self) -> QGroupBox:
-        self.file_box = QGroupBox("영상")
+        self.file_box = QGroupBox("01  영상")
         box = self.file_box
         v = QVBoxLayout(box)
+        v.setSpacing(10)
 
         self.file_list = QListWidget()
         self.file_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        tip = QLabel("파일을 끌어다 놓거나 추가하세요.")
-        tip.setObjectName("muted")
-        v.addWidget(tip)
-        self.empty_state = QLabel("담긴 영상이 없습니다.\n영상 추가로 시작하세요.")
+        self.empty_state = QLabel("영상을 여기로 끌어다 놓거나\n아래 ‘영상 추가’를 눌러 시작하세요.")
         self.empty_state.setObjectName("emptyState")
         self.empty_state.setAlignment(Qt.AlignCenter)
         v.addWidget(self.empty_state)
@@ -458,9 +454,10 @@ class MainWindow(QMainWindow):
         v.addWidget(self.file_list)
 
         btn_row = QHBoxLayout()
-        add_btn = QPushButton("영상 추가...")
+        add_btn = QPushButton("영상 추가")
+        add_btn.setObjectName("accentButton")
         add_btn.clicked.connect(self._on_add_files)
-        add_folder_btn = QPushButton("폴더 추가...")
+        add_folder_btn = QPushButton("폴더 추가")
         add_folder_btn.setToolTip(
             "폴더를 검색한 뒤, 처리할 파일과 작업을 직접 선택합니다.\n"
             "검색만으로 변환이나 AI 작업이 시작되지 않습니다."
@@ -472,6 +469,8 @@ class MainWindow(QMainWindow):
         remove_btn.clicked.connect(self._on_remove_selected)
         clear_btn = QPushButton("전체 지우기")
         clear_btn.clicked.connect(self._on_clear_all)
+        for quiet in (select_btn, remove_btn, clear_btn):
+            quiet.setObjectName("ghostButton")
         btn_row.addWidget(add_btn)
         btn_row.addWidget(add_folder_btn)
         btn_row.addWidget(select_btn)
@@ -479,22 +478,22 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(clear_btn)
         btn_row.addStretch(1)
         v.addLayout(btn_row)
-        self.review_btn = QPushButton("기존 자막 검사 · 업데이트…")
-        self.review_btn.setToolTip("이 툴의 생성 이력·캐시를 확인하고, 번역 후보를 비교한 뒤 선택 적용합니다.")
+        self.review_btn = QPushButton("기존 자막 정리…")
+        self.review_btn.setObjectName("ghostButton")
+        self.review_btn.setToolTip("이미 만든 자막의 주석 삭제·자동 개선·새로 만들기·삭제를 한 번에 처리합니다.")
         self.review_btn.clicked.connect(self._on_review_subtitles)
-        v.addWidget(self.review_btn)
-
-        folder_hint = QLabel("폴더 추가 후 원하는 파일만 선택할 수 있어요.")
-        folder_hint.setObjectName("muted")
-        v.addWidget(folder_hint)
+        review_row = QHBoxLayout()
+        review_row.addWidget(self.review_btn)
+        review_row.addStretch(1)
+        v.addLayout(review_row)
         return box
 
     def _build_output_section(self) -> QGroupBox:
-        box = QGroupBox("02  저장")
+        box = QGroupBox("02  저장 위치")
         h = QHBoxLayout(box)
         self.out_dir_edit = QLineEdit()
         self.out_dir_edit.setPlaceholderText("자막 파일이 저장될 폴더를 선택하세요")
-        browse_btn = QPushButton("찾아보기...")
+        browse_btn = QPushButton("찾아보기")
         browse_btn.clicked.connect(self._on_browse_out_dir)
         h.addWidget(self.out_dir_edit)
         h.addWidget(browse_btn)
@@ -509,7 +508,7 @@ class MainWindow(QMainWindow):
         # --- 기본 옵션 탭 ---
         basic = QWidget()
         form = QVBoxLayout(basic)
-        form.setSpacing(10)
+        form.setSpacing(12)
 
         # 주의: QHBoxLayout을 form.addLayout()으로 바로 끼우면, QSS로 키운 QComboBox의
         # 실제 렌더링 높이가 레이아웃이 계산한 행 높이보다 커져서 다음 행과 겹치는 문제가 있었다
@@ -613,11 +612,11 @@ class MainWindow(QMainWindow):
         h = QHBoxLayout()
         self.start_btn = QPushButton("자막 생성 시작")
         self.start_btn.setObjectName("primaryButton")
-        self.start_btn.setMinimumHeight(38)
+        self.start_btn.setMinimumHeight(46)
         self.start_btn.clicked.connect(self._on_start)
         self.cancel_btn = QPushButton("취소")
         self.cancel_btn.setObjectName("dangerButton")
-        self.cancel_btn.setMinimumHeight(38)
+        self.cancel_btn.setMinimumHeight(46)
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._on_cancel)
         h.addWidget(self.start_btn, stretch=3)
@@ -792,7 +791,7 @@ class MainWindow(QMainWindow):
 
     def _update_file_count(self) -> None:
         count = self.file_list.count()
-        self.file_box.setTitle(f"01  영상 담기 · {count}개")
+        self.file_box.setTitle(f"01  영상 · {count}개" if count else "01  영상")
         self.empty_state.setVisible(count == 0)
         self.file_list.setVisible(count > 0)
 
