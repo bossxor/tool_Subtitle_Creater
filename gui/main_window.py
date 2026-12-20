@@ -264,6 +264,7 @@ class MainWindow(QMainWindow):
         settings_layout.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         content = QWidget()
         content.setObjectName("settingsContent")
         self.settings_content = content
@@ -283,7 +284,7 @@ class MainWindow(QMainWindow):
         workspace.addWidget(settings_panel)
         workspace.addWidget(self._build_progress_section())
         workspace.setChildrenCollapsible(False)
-        workspace.setSizes([640, 600])
+        workspace.setSizes([660, 580])
         layout.addWidget(workspace, 1)
         self._load_config_options()
         self._update_file_count()
@@ -579,7 +580,8 @@ class MainWindow(QMainWindow):
         form.addWidget(_row(fmt_label, self.format_srt_chk, self.format_ass_chk, self.format_smi_chk))
 
         self.emit_source_chk = QCheckBox("원문(원어) 자막도 따로 생성")
-        self.bilingual_chk = QCheckBox("이중 자막 생성 (번역 위 + 원문 아래, 같은 자막 파일에 함께 표시)")
+        self.bilingual_chk = QCheckBox("이중 자막 (번역 위 · 원문 아래)")
+        self.bilingual_chk.setToolTip("번역과 원문을 같은 자막 파일에 함께 표시합니다.")
         form.addWidget(self.emit_source_chk)
         form.addWidget(self.bilingual_chk)
         form.addWidget(_row(QLabel("처리 방식:"), self.reprocess_combo))
@@ -589,7 +591,9 @@ class MainWindow(QMainWindow):
         # --- 용어집 탭 ---
         glossary_tab = QWidget()
         gv = QVBoxLayout(glossary_tab)
-        gv.addWidget(QLabel("등장인물 이름이나 고유명사의 번역을 고정하고 싶으면 추가하세요. (선택 사항)"))
+        glossary_hint = QLabel("등장인물 이름이나 고유명사의 번역을 고정하고 싶으면 추가하세요. (선택 사항)")
+        glossary_hint.setWordWrap(True)
+        gv.addWidget(glossary_hint)
         self.glossary_table = QTableWidget(0, 2)
         self.glossary_table.setHorizontalHeaderLabels(["원어 표기", "번역 고정"])
         self.glossary_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)

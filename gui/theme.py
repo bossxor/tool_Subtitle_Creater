@@ -12,8 +12,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication
 
-# Pretendard 미설치 PC가 많아 Windows 기본 스택 유지. 설치돼 있으면 제목 계열에 우선.
-FONT_STACK = "'Pretendard', 'Segoe UI', 'Malgun Gothic'"
+# 본문은 맑은 고딕: 화면용 힌팅이 있어 작은 글자가 또렷하고, 보통·굵게 두 굵기가 실제로 있다.
+# Pretendard는 SemiBold/ExtraBold만 깔린 PC가 많아 본문에 쓰면 보통 글자까지 SemiBold로 그려지고
+# 중간 굵기가 합성돼 번져 보였다. 그래서 큰 제목(800)에만 쓴다. 없으면 맑은 고딕으로 대체된다.
+FONT_STACK = "'Malgun Gothic', 'Segoe UI'"
+TITLE_FONT = "'Pretendard', 'Malgun Gothic'"
 APP_NAME = "Sori"
 APP_TAGLINE = "로컬 자막 스튜디오"
 
@@ -114,23 +117,23 @@ def build_stylesheet(mode: str = "light") -> str:
     primary_fg = "#1a120c" if mode == "dark" else "#ffffff"
     return f"""
 QMainWindow, QWidget#root {{ background: {t['bg']}; }}
-QWidget {{ font-family: {FONT_STACK}; font-size: 15px; color: {t['text']}; }}
+QWidget {{ font-family: {FONT_STACK}; font-size: 15px; font-weight: 400; color: {t['text']}; }}
 QDialog, QMessageBox, QProgressDialog {{ background: {t['bg']}; }}
 QToolTip {{ background: {t['surface']}; color: {t['text']}; border: 1px solid {t['btn_border']}; padding: 6px 9px; font-size: 13px; }}
 QWidget#hero {{ background: transparent; }}
 QWidget#hero QLabel {{ background: transparent; }}
-QLabel#heroTitle {{ color: {t['hero_title']}; font-size: 28px; font-weight: 800; letter-spacing: -0.4px; }}
+QLabel#heroTitle {{ font-family: {TITLE_FONT}; color: {t['hero_title']}; font-size: 28px; font-weight: 800; letter-spacing: -0.4px; }}
 QLabel#heroDescription {{ color: {t['hero_desc']}; font-size: 14px; }}
 QLabel#badge {{ color: {t['badge_text']}; background: {t['badge_bg']}; border-radius: 13px; padding: 6px 13px; font-size: 13px; font-weight: 600; }}
 QLabel#eyebrow {{ color: {t['eyebrow']}; font-size: 12px; font-weight: 700; }}
 QPushButton#themeButton {{ background: transparent; color: {t['text']}; border: 1px solid {t['btn_border']};
     border-radius: 10px; padding: 7px 13px; font-weight: 500; font-size: 14px; }}
 QPushButton#themeButton:hover {{ background: {t['hover']}; border-color: {t['accent']}; }}
-QLabel#dialogTitle {{ color: {t['title']}; font-size: 22px; font-weight: 800; }}
+QLabel#dialogTitle {{ font-family: {TITLE_FONT}; color: {t['title']}; font-size: 22px; font-weight: 800; }}
 QLabel#muted {{ color: {t['muted']}; font-size: 14px; }}
 QLabel#emptyState {{ color: {t['muted']}; background: {t['alt_row']}; border: 1px dashed {t['btn_border']};
     border-radius: 12px; padding: 22px; font-size: 15px; }}
-QGroupBox {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 14px;
+QGroupBox {{ font-weight: 700; background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 14px;
     margin-top: 28px; padding: 20px 18px 18px; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 4px; top: 0px; padding: 0 2px;
     color: {t['title']}; font-size: 17px; font-weight: 700; }}
@@ -162,7 +165,7 @@ QPushButton:disabled {{ color: {t['disabled_text']}; background: {t['disabled_bg
 QPushButton:checked {{ background: {t['accent_soft']}; color: {t['accent_text']}; border-color: {t['accent']}; }}
 QPushButton#accentButton {{ background: {t['accent_soft']}; border-color: {t['accent']}; color: {t['accent_text']}; font-weight: 700; }}
 QPushButton#accentButton:hover {{ background: {t['accent']}; color: {primary_fg}; }}
-QPushButton#ghostButton {{ background: transparent; border: none; color: {t['accent_text']}; padding: 7px 10px; font-weight: 600; }}
+QPushButton#ghostButton {{ background: transparent; border: none; color: {t['accent_text']}; padding: 7px 8px; font-weight: 400; }}
 QPushButton#ghostButton:hover {{ background: {t['hover']}; }}
 QPushButton#ghostButton:disabled {{ background: transparent; color: {t['disabled_text']}; }}
 QPushButton#primaryButton {{ background: {t['accent']}; border-color: {t['accent']};
