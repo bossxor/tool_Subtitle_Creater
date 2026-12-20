@@ -125,6 +125,7 @@ class FakeLLM:
 
 
 cfg = Config.load(DEFAULT_CONFIG_PATH)
+cfg.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
 cues = [
     Cue(id=0, start=0, end=1, text="おはよう"),          # 정상
     Cue(id=1, start=1, end=2, text="あっ"),              # 가나만: 계속 가나로 답하면 음역 폴백

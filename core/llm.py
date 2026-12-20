@@ -174,6 +174,22 @@ class LlamaServer:
             raise LlamaServerError("번역 응답이 길이 제한으로 잘렸습니다. 완성된 자막으로 사용할 수 없습니다.")
         return data["content"].strip()
 
+    def chat_user(self, prompt: str, temperature: float = 0.3, max_tokens: int = 300, timeout: float = 120.0,
+                  extra: Optional[dict] = None) -> str:
+        """사용자 메시지 하나만 채팅 템플릿(GGUF에 내장된 jinja)으로 보낸다 (Hy-MT2·PLaMo용: 시스템 프롬프트 없음).
+        extra: 요청 본문에 더할 항목(PLaMo의 chat_template_kwargs, stop 등)."""
+        r = requests.post(
+            f"{self.base_url}/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": prompt}], "temperature": temperature,
+                  "max_tokens": max_tokens, "top_p": 1.0, "top_k": 0, **(extra or {})},
+            timeout=timeout,
+        )
+        r.raise_for_status()
+        choice = r.json()["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise LlamaServerError("번역 응답이 길이 제한으로 잘렸습니다. 완성된 자막으로 사용할 수 없습니다.")
+        return choice["message"]["content"].strip()
+
     def chat(
         self,
         system: str,

@@ -27,6 +27,14 @@ ROOT = _detect_root()
 DEFAULT_CONFIG_PATH = ROOT / "config.yaml"
 
 
+def _deep_merge(base: dict, extra: dict) -> None:
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _deep_merge(base[key], value)
+        else:
+            base[key] = value
+
+
 class Config:
     def __init__(self, data: dict):
         self._data = data
@@ -45,6 +53,12 @@ class Config:
                 path = bundled
         with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
+        if path == DEFAULT_CONFIG_PATH:
+            # 개인용 설정(말투 지침, 고정 용어 등). 저장소에는 올리지 않는 local/ 폴더에 둔다.
+            local = ROOT / "local" / "config.yaml"
+            if local.exists():
+                with open(local, encoding="utf-8") as f:
+                    _deep_merge(data, yaml.safe_load(f) or {})
         cfg = cls(data)
         cfg._migrate_stt()
         return cfg

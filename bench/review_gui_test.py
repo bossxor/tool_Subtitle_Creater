@@ -75,10 +75,92 @@ class ReviewGuiTests(unittest.TestCase):
             self.assertEqual(emitted, [[str(video)]])
             dialog.deleteLater()
 
+    def test_select_all_clean_annotations_and_flagged_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = Config.load()
+            config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
+            config.set("paths.cache_dir", str(root / "cache"))
+            video = root / "movie.mp4"
+            video.write_bytes(b"video")
+            path = root / "movie.ko.srt"
+            note = "(문맥에 따라 의미가 달라질 수 있습니다. 일반적인 의미로 번역했습니다.) 돌아왔어?"
+            write_srt([DisplayCue(0, 2, note), DisplayCue(2, 4, "응.")], path)
+            record_generation(path, video, [Cue(0, 0, 2, "おかえり。"), Cue(1, 2, 4, "うん。")], config)
+            dialog = SubtitleReviewDialog(config)
+            dialog.scan([path])
+            self.wait_worker(dialog)
+            dialog._set_all_files(Qt.Unchecked)
+            self.assertEqual(dialog.files.item(0, 0).checkState(), Qt.Unchecked)
+            dialog.all_btn.click()
+            self.assertEqual(dialog.files.item(0, 0).checkState(), Qt.Checked)
+            dialog.clean_btn.click()
+            self.assertEqual(dialog.previews[dialog.entries[0].path], {0: ("돌아왔어?", True)})
+            dialog.cand_none_btn.click()
+            self.assertFalse(dialog.previews[dialog.entries[0].path][0][1])
+            dialog.cand_all_btn.click()
+            dialog.problem_only.setChecked(True)
+            self.assertTrue(dialog.changes.isRowHidden(1))
+            self.assertFalse(dialog.changes.isRowHidden(0))
+
+    def test_edit_cell_replace_and_forced_tone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = Config.load()
+            config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
+            config.set("paths.cache_dir", str(root / "cache"))
+            video = root / "movie.mp4"
+            video.write_bytes(b"video")
+            path = root / "movie.ko.srt"
+            write_srt([DisplayCue(0, 2, "돌아오셨군요."), DisplayCue(2, 4, "응.")], path)
+            record_generation(path, video, [Cue(0, 0, 2, "おかえり。"), Cue(1, 2, 4, "うん。")], config)
+            dialog = SubtitleReviewDialog(config)
+            dialog.scan([path])
+            self.wait_worker(dialog)
+            dialog.changes.item(0, 4).setText("왔냐")
+            self.assertEqual(dialog.previews[dialog.entries[0].path], {0: ("왔냐", True)})
+            dialog.changes.item(0, 4).setText("돌아오셨군요.")
+            self.assertEqual(dialog.previews[dialog.entries[0].path], {})
+            self.assertFalse(dialog.changes.item(0, 1).flags() & Qt.ItemIsEditable)
+            dialog._replace_rows("응", "ㅇㅇ")
+            self.assertEqual(dialog.previews[dialog.entries[0].path].get(1), ("ㅇㅇ.", True))
+
+    def test_auto_improve_touches_only_tool_made_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = Config.load()
+            config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
+            config.set("paths.cache_dir", str(root / "cache"))
+            video = root / "movie.mp4"
+            video.write_bytes(b"video")
+            path = root / "movie.ko.srt"
+            note = "(문맥에 따라 의미가 달라질 수 있습니다. 일반적인 의미로 번역했습니다.) 돌아왔어?"
+            write_srt([DisplayCue(0, 2, note), DisplayCue(2, 4, "응."), DisplayCue(4, 6, "알았어.")], path)
+            record_generation(path, video, [Cue(0, 0, 2, "おかえり。"), Cue(1, 2, 4, "うん。"), Cue(2, 4, 6, "わかった。")], config)
+            # 사람이 2번째 줄을 직접 고침(점검 규칙에는 걸리는 존댓말) -> 건드리면 안 된다
+            path.write_text(path.read_text(encoding="utf-8-sig").replace("응.", "그렇습니다."), encoding="utf-8-sig")
+            dialog = SubtitleReviewDialog(config)
+            dialog.scan([path])
+            self.wait_worker(dialog)
+            entry = dialog.entries[0]
+            self.assertEqual(entry.origin, "수정됨")
+            self.assertEqual(entry.tool_rows, {0, 2})
+            self.assertEqual(sorted(row for row, _ in entry.issues), [0, 1])
+            dialog._set_all_files(Qt.Checked)
+            dialog._auto_improve()
+            self.assertEqual(dialog.previews[entry.path], {0: ("돌아왔어?", True)})
+            dialog._apply(confirm=False)
+            text = path.read_text(encoding="utf-8-sig")
+            self.assertIn("돌아왔어?", text)
+            self.assertIn("그렇습니다.", text)
+            self.assertNotIn("문맥에 따라", text)
+            self.assertTrue(list(root.glob("movie.ko.srt.backup-*")))
+
     def test_scan_preview_apply_preserves_original_until_apply(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             config = Config.load()
+            config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
             config.set("paths.cache_dir", str(root / "cache"))
             video = root / "movie.mp4"
             video.write_bytes(b"video")
@@ -92,6 +174,7 @@ class ReviewGuiTests(unittest.TestCase):
             self.assertEqual(dialog.files.item(0, 0).checkState(), Qt.Checked)
             self.assertEqual(path.read_bytes(), original)
             with patch("core.pipeline._start_server_with_fallback", return_value=Server()):
+                dialog.only_flagged.setChecked(False)
                 dialog._translate()
                 self.wait_worker(dialog)
             self.assertEqual(path.read_bytes(), original)
@@ -138,6 +221,7 @@ class ReviewGuiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             config = Config.load()
+            config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
             config.set("paths.cache_dir", str(root / "cache"))
             video = root / "movie.mp4"
             video.write_bytes(b"video")
@@ -156,6 +240,7 @@ class ReviewGuiTests(unittest.TestCase):
                 return {c.id: glossary["東京"] for c in cues}, TranslateReport(total=len(cues))
             with patch("core.pipeline._start_server_with_fallback", return_value=Server()), \
                  patch("core.translate_gemma.translate_cues_gemma", side_effect=translate):
+                dialog.only_flagged.setChecked(False)
                 dialog._translate()
                 self.wait_worker(dialog)
             self.assertEqual(calls, [({"東京": "Tokio"}, 2), ({"東京": "Tokyo"}, 2)])
@@ -167,6 +252,7 @@ class ReviewGuiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             config = Config.load()
+            config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
             config.set("paths.cache_dir", str(root / "cache"))
             video = root / "movie.mp4"
             video.write_bytes(b"v")

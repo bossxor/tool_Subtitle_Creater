@@ -5,13 +5,16 @@
 """
 from __future__ import annotations
 
+import ctypes
+import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEventLoop, QSettings, Qt, QTimer
-from PySide6.QtGui import QBrush, QDragEnterEvent, QDropEvent, QGuiApplication, QIcon
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QSettings, Qt, QTimer
+from PySide6.QtGui import QBrush, QCursor, QDragEnterEvent, QDropEvent, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -40,7 +43,7 @@ from PySide6.QtWidgets import (
 from core.config import ROOT as APP_ROOT, Config, DEFAULT_CONFIG_PATH
 from core.errors import OutputCollisionError
 from core.pipeline import predict_output_paths
-from core.setup_assets import list_missing, TRANSLATE_FILE, TRANSLATE_QUALITY_FILE
+from core.setup_assets import list_missing, TRANSLATE_BEST_FILE, TRANSLATE_PLAMO_FILE, TRANSLATE_FILE, TRANSLATE_QUALITY_FILE
 from core.worklog import LOG_FILENAME
 from gui.asset_worker import AssetDownloadWorker
 from gui.folder_worker import FolderCleanupWorker
@@ -57,9 +60,133 @@ from gui.theme import (
     apply_theme,
     resolve_mode,
     status_colors,
+    sync_win_caption,
 )
 
+# 창 버튼은 오른쪽(Windows 위치). 색만 신호등: 최소화 노랑, 최대화 초록, 닫기 빨강.
+_CAP_MIN, _CAP_MAX, _CAP_RESTORE, _CAP_CLOSE = "\uE921", "\uE922", "\uE923", "\uE8BB"
+_WM_NCCALCSIZE, _WM_NCHITTEST, _WM_GETMINMAXINFO = 0x0083, 0x0084, 0x0024
+_HTCLIENT, _HTCAPTION = 1, 2
+_HTLEFT, _HTRIGHT, _HTTOP = 10, 11, 12
+_HTTOPLEFT, _HTTOPRIGHT = 13, 14
+_HTBOTTOM, _HTBOTTOMLEFT, _HTBOTTOMRIGHT = 15, 16, 17
+_RESIZE = 6
+
 # 진행 메시지 형식: "[단계 k/N] 파일명" (core/pipeline.py, core/folder_scan.py 에서 만든다)
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class _MSG(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", ctypes.c_void_p),
+        ("message", ctypes.c_uint),
+        ("wParam", ctypes.c_uint64),
+        ("lParam", ctypes.c_int64),
+        ("time", ctypes.c_ulong),
+        ("pt", _POINT),
+    ]
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class _WINDOWPOS(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", ctypes.c_void_p), ("hwndInsertAfter", ctypes.c_void_p),
+        ("x", ctypes.c_int), ("y", ctypes.c_int), ("cx", ctypes.c_int), ("cy", ctypes.c_int),
+        ("flags", ctypes.c_uint),
+    ]
+
+
+class _NCCALCSIZE_PARAMS(ctypes.Structure):
+    _fields_ = [("rgrc", _RECT * 3), ("lppos", ctypes.POINTER(_WINDOWPOS))]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", ctypes.c_ulong)]
+
+
+class _MINMAXINFO(ctypes.Structure):
+    _fields_ = [
+        ("ptReserved", _POINT), ("ptMaxSize", _POINT), ("ptMaxPosition", _POINT),
+        ("ptMinTrackSize", _POINT), ("ptMaxTrackSize", _POINT),
+    ]
+
+
+class _WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [
+        ("length", ctypes.c_uint), ("flags", ctypes.c_uint), ("showCmd", ctypes.c_uint),
+        ("ptMinPosition", _POINT), ("ptMaxPosition", _POINT), ("rcNormalPosition", _RECT),
+    ]
+
+
+def _monitor_work(hwnd: int):
+    user32 = ctypes.windll.user32
+    user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    user32.MonitorFromWindow.restype = ctypes.c_void_p
+    user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.GetMonitorInfoW.restype = ctypes.c_int
+    info = _MONITORINFO()
+    info.cbSize = ctypes.sizeof(info)
+    monitor = user32.MonitorFromWindow(hwnd, 2)
+    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return None
+    return info
+
+
+def _fit_max_track(hwnd: int, lparam: int) -> None:
+    info = _monitor_work(hwnd)
+    if info is None:
+        return
+    work, mon = info.rcWork, info.rcMonitor
+    bounds = _MINMAXINFO.from_address(lparam)
+    bounds.ptMaxPosition.x = work.left - mon.left
+    bounds.ptMaxPosition.y = work.top - mon.top
+    bounds.ptMaxSize.x = work.right - work.left
+    bounds.ptMaxSize.y = work.bottom - work.top
+    bounds.ptMaxTrackSize.x = bounds.ptMaxSize.x
+    bounds.ptMaxTrackSize.y = bounds.ptMaxSize.y
+
+
+def _fit_maximized_client(hwnd: int, lparam: int) -> None:
+    user32 = ctypes.windll.user32
+    user32.GetWindowPlacement.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.GetWindowPlacement.restype = ctypes.c_int
+    placement = _WINDOWPLACEMENT()
+    placement.length = ctypes.sizeof(placement)
+    if not user32.GetWindowPlacement(hwnd, ctypes.byref(placement)) or placement.showCmd != 3:
+        return
+    info = _monitor_work(hwnd)
+    if info is None:
+        return
+    params = ctypes.cast(lparam, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
+    work = info.rcWork
+    params.rgrc[0].left = work.left
+    params.rgrc[0].top = work.top
+    params.rgrc[0].right = work.right
+    params.rgrc[0].bottom = work.bottom
+
+
+class _WinCaptionFilter(QObject):
+    """나중에 뜨는 대화상자 제목 표시줄도 같은 테마 색을 쓰게 한다."""
+
+    def __init__(self, window: MainWindow):
+        super().__init__(window)
+        self._window = window
+
+    def eventFilter(self, obj, event):
+        if (
+            event.type() == QEvent.Type.Show
+            and isinstance(obj, QWidget)
+            and obj.isWindow()
+            and not (obj.windowFlags() & (Qt.WindowType.ToolTip | Qt.WindowType.Popup))
+        ):
+            sync_win_caption(obj, self._window._theme_mode)
+        return False
 
 LANGUAGES = [
     ("일본어", "ja"),
@@ -95,8 +222,17 @@ class MainWindow(QMainWindow):
         root.setObjectName("root")
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self._caption = self._build_caption()
+        layout.addWidget(self._caption)
+
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(16, 12, 16, 16)
+        body_layout.setSpacing(12)
+        layout.addWidget(body, 1)
+        layout = body_layout
 
         hero = QWidget()
         hero.setObjectName("hero")
@@ -170,12 +306,136 @@ class MainWindow(QMainWindow):
         self.theme_btn.setText(f"화면 모드: {label}")
         self.theme_btn.setToolTip("누를 때마다 자동 → 라이트 → 다크 순서로 바뀝니다.\n자동은 Windows 설정을 따릅니다.")
         self._show_results(self._result_rows, switch_tab=False)  # 상태 색을 새 테마로 다시 입힌다
+        self._sync_open_captions()
+
+    def _sync_open_captions(self) -> None:
+        app = QApplication.instance()
+        if app is None:
+            return
+        if not getattr(self, "_cap_filter", None):
+            self._cap_filter = _WinCaptionFilter(self)
+            app.installEventFilter(self._cap_filter)
+        for widget in app.topLevelWidgets():
+            if widget.isVisible():
+                sync_win_caption(widget, self._theme_mode)
 
     def _cycle_theme(self) -> None:
         nxt = MODE_ORDER[(MODE_ORDER.index(self._theme_pref) + 1) % len(MODE_ORDER)]
         self._theme_pref = nxt
         self._settings.setValue("theme", nxt)
         self._apply_theme()
+
+    def _build_caption(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("captionBar")
+        bar.setFixedHeight(40)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(12, 0, 0, 0)
+        row.setSpacing(8)
+        icon = self.windowIcon()
+        if not icon.isNull():
+            mark = QLabel()
+            mark.setPixmap(icon.pixmap(16, 16))
+            row.addWidget(mark)
+        title = QLabel(self.windowTitle())
+        title.setObjectName("captionTitle")
+        row.addWidget(title)
+        row.addStretch(1)
+        self._cap_min = self._caption_button("captionMin", "최소화", self.showMinimized, _CAP_MIN)
+        self._cap_max = self._caption_button("captionMax", "최대화", self._toggle_max, _CAP_MAX)
+        self._cap_close = self._caption_button("captionClose", "닫기", self.close, _CAP_CLOSE)
+        for button in (self._cap_min, self._cap_max, self._cap_close):
+            row.addWidget(button)
+        return bar
+
+    def _caption_button(self, name: str, tip: str, slot, glyph: str) -> QPushButton:
+        button = QPushButton(glyph)
+        button.setObjectName(name)
+        button.setToolTip(tip)
+        button.setAccessibleName(tip)
+        button.setFocusPolicy(Qt.NoFocus)
+        button.setCursor(Qt.ArrowCursor)
+        button.setFixedSize(46, 40)
+        button.clicked.connect(slot)
+        return button
+
+    def _toggle_max(self) -> None:
+        self.showNormal() if self.isMaximized() else self.showMaximized()
+
+    def _sync_max_glyph(self) -> None:
+        maxed = self.isMaximized()
+        self._cap_max.setText(_CAP_RESTORE if maxed else _CAP_MAX)
+        tip = "이전 크기로" if maxed else "최대화"
+        self._cap_max.setToolTip(tip)
+        self._cap_max.setAccessibleName(tip)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        sync_win_caption(self, self._theme_mode)
+        self._extend_frame()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "_cap_max"):
+            self._sync_max_glyph()
+
+    def _extend_frame(self) -> None:
+        # ponytail: 1px DWM 여백으로 그림자만 유지. 자동 숨김 작업 표시줄은 가릴 수 있다.
+        if sys.platform != "win32":
+            return
+
+        class MARGINS(ctypes.Structure):
+            _fields_ = [("cxLeftWidth", ctypes.c_int), ("cxRightWidth", ctypes.c_int),
+                        ("cyTopHeight", ctypes.c_int), ("cyBottomHeight", ctypes.c_int)]
+
+        hwnd = int(self.winId())
+        margins = MARGINS(1, 1, 1, 1)
+        ctypes.windll.dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+
+    def nativeEvent(self, eventType, message):
+        if sys.platform != "win32" or bytes(eventType) != b"windows_generic_MSG":
+            return False, 0
+        msg = _MSG.from_address(int(message))
+        hwnd = int(msg.hwnd)
+        if msg.message == _WM_NCCALCSIZE and msg.wParam:
+            _fit_maximized_client(hwnd, int(msg.lParam))
+            return True, 0
+        if msg.message == _WM_GETMINMAXINFO:
+            _fit_max_track(hwnd, int(msg.lParam))
+            return True, 0
+        if msg.message == _WM_NCHITTEST:
+            return True, self._hit_test()
+        return False, 0
+
+    def _hit_test(self) -> int:
+        pos = self.mapFromGlobal(QCursor.pos())
+        if self._caption.rect().contains(self._caption.mapFrom(self, pos)):
+            for button in (self._cap_min, self._cap_max, self._cap_close):
+                if button.rect().contains(button.mapFrom(self, pos)):
+                    return _HTCLIENT
+        x, y, w, h = pos.x(), pos.y(), self.width(), self.height()
+        if not self.isMaximized():
+            left, right = x < _RESIZE, x >= w - _RESIZE
+            top, bottom = y < _RESIZE, y >= h - _RESIZE
+            if top and left:
+                return _HTTOPLEFT
+            if top and right:
+                return _HTTOPRIGHT
+            if bottom and left:
+                return _HTBOTTOMLEFT
+            if bottom and right:
+                return _HTBOTTOMRIGHT
+            if left:
+                return _HTLEFT
+            if right:
+                return _HTRIGHT
+            if top:
+                return _HTTOP
+            if bottom:
+                return _HTBOTTOM
+        if self._caption.rect().contains(self._caption.mapFrom(self, pos)):
+            return _HTCAPTION
+        return _HTCLIENT
 
     # ---------- UI 구성 ----------
 
@@ -206,12 +466,15 @@ class MainWindow(QMainWindow):
             "검색만으로 변환이나 AI 작업이 시작되지 않습니다."
         )
         add_folder_btn.clicked.connect(self._on_add_folder)
+        select_btn = QPushButton("전체 선택")
+        select_btn.clicked.connect(self.file_list.selectAll)
         remove_btn = QPushButton("선택 제거")
         remove_btn.clicked.connect(self._on_remove_selected)
         clear_btn = QPushButton("전체 지우기")
         clear_btn.clicked.connect(self._on_clear_all)
         btn_row.addWidget(add_btn)
         btn_row.addWidget(add_folder_btn)
+        btn_row.addWidget(select_btn)
         btn_row.addWidget(remove_btn)
         btn_row.addWidget(clear_btn)
         btn_row.addStretch(1)
@@ -227,7 +490,7 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_output_section(self) -> QGroupBox:
-        box = QGroupBox("저장")
+        box = QGroupBox("02  저장")
         h = QHBoxLayout(box)
         self.out_dir_edit = QLineEdit()
         self.out_dir_edit.setPlaceholderText("자막 파일이 저장될 폴더를 선택하세요")
@@ -238,7 +501,7 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_options_section(self) -> QGroupBox:
-        box = QGroupBox("설정")
+        box = QGroupBox("03  설정")
         outer = QVBoxLayout(box)
         tabs = QTabWidget()
         outer.addWidget(tabs)
@@ -283,9 +546,10 @@ class MainWindow(QMainWindow):
         self.reprocess_combo.addItem("이어하기 · 완료된 단계 재사용", "resume")
         self.reprocess_combo.addItem("번역만 다시 · 음성 인식 유지", "translate")
         self.reprocess_combo.addItem("음성 인식부터 다시", "all")
-        form.addWidget(_row(QLabel("처리 방식:"), self.reprocess_combo))
         model_config = Config.load(DEFAULT_CONFIG_PATH)
         self.translation_combo = QComboBox()
+        self.translation_combo.addItem("구어체 · Hy-MT2 30B (18GB, RAM 사용)", f"models/llm/{TRANSLATE_BEST_FILE}")
+        self.translation_combo.addItem("추천 · PLaMo 8B (5.3GB, 빠름)", f"models/llm/{TRANSLATE_PLAMO_FILE}")
         self.translation_combo.addItem("표준 · 12B (6.6GB)", f"models/llm/{TRANSLATE_FILE}")
         self.translation_combo.addItem("정밀 · 27B (16.5GB, 느림)", f"models/llm/{TRANSLATE_QUALITY_FILE}")
         configured_model = model_config.get("llm.translate_model", f"models/llm/{TRANSLATE_FILE}")
@@ -294,7 +558,7 @@ class MainWindow(QMainWindow):
             self.translation_combo.addItem("사용자 지정 모델", configured_model)
             model_index = self.translation_combo.count() - 1
         self.translation_combo.setCurrentIndex(model_index)
-        self.translation_combo.setToolTip("정밀 모드는 메모리 32GB 이상 권장. 8GB GPU에서는 CPU를 함께 사용해 처리 시간이 길어집니다.")
+        self.translation_combo.setToolTip("추천: 일본어 번역 전용 8B. GPU에 다 올라가 가장 빠르고 원문에 충실합니다(말투 고정·말투 지침은 적용 안 됨).\n구어체: 번역 전용 30B(MoE). 시스템 메모리 24GB 이상 권장, 더 구어체지만 PLaMo보다 약 9배 느립니다.\n정밀 27B는 메모리 32GB 이상 권장이며 CPU를 함께 써서 훨씬 느립니다.")
         self.translation_combo.setEnabled(model_config.get("llm.translate_backend", "translategemma") == "translategemma")
         form.addWidget(_row(QLabel("번역 품질:"), self.translation_combo))
         model_name = Path(model_config.get("llm.translate_model", "") if model_config.get("llm.translate_backend", "translategemma") == "translategemma" else model_config.get("llm.model", "")).name
@@ -319,6 +583,7 @@ class MainWindow(QMainWindow):
         self.bilingual_chk = QCheckBox("이중 자막 생성 (번역 위 + 원문 아래, 같은 자막 파일에 함께 표시)")
         form.addWidget(self.emit_source_chk)
         form.addWidget(self.bilingual_chk)
+        form.addWidget(_row(QLabel("처리 방식:"), self.reprocess_combo))
         form.addStretch(1)
         tabs.addTab(basic, "기본")
 

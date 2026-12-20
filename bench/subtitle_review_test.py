@@ -108,6 +108,13 @@ class ReviewTests(unittest.TestCase):
         updated = self.api.inspect_subtitle(self.path, self.config)
         self.assertEqual(len(updated.source_cues), 1)
 
+    def test_same_rows_marks_hand_edited_lines(self):
+        from core.subtitle_review import _same_rows
+        a = [DisplayCue(0, 1, "가"), DisplayCue(1, 2, "나"), DisplayCue(2, 3, "다")]
+        b = [DisplayCue(0, 1, "가"), DisplayCue(1, 2, "나!"), DisplayCue(2, 3, "다")]
+        self.assertEqual(_same_rows(a, b), {0, 2})
+        self.assertIsNone(_same_rows(a, [DisplayCue(0, 1, "가"), DisplayCue(1, 2.5, "나"), DisplayCue(2, 3, "다")]))
+        self.assertIsNone(_same_rows(a, [DisplayCue(0, 1, "x"), DisplayCue(1, 2, "y"), DisplayCue(2, 3, "다")]))  # 절반 미만
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -18,7 +18,7 @@ llm:
   # 번역 백엔드: translategemma = 번역 전용 모델(기본, 정확도 높음) / json = 범용 채팅 모델(Qwen3)로 JSON 배치 번역
   # 평가용 일본어 대사 40줄에서 뜻이 틀린 줄: Qwen3-8B 약 10줄 -> TranslateGemma 12B 1~4줄
   translate_backend: translategemma
-  translate_model: models/llm/translategemma-12b-it.IQ4_XS.gguf
+  translate_model: models/llm/plamo-3-translate-8b-Q4_K_M.gguf   # 대안: Hy-MT2-30B-A3B-Q4_K_M.gguf, translategemma-12b-it.IQ4_XS.gguf
   translate_port: 8092
   # GPU 8GB에서 바탕화면/브라우저 등이 이미 1~2GB를 쓰면 모델(6.6GB)이 다 안 들어가 공유 메모리로 넘치고,
   # 다른 프로그램이 GPU를 더 쓰는 순간 번역이 100배 넘게 느려져 멈춘 것처럼 됐다. 그래서
@@ -31,6 +31,10 @@ llm:
   translate_timeout: 120                 # 한 줄 요청이 이 시간(초)을 넘기면 서버를 다시 띄우고 재시도
   translate_parallel: 4                  # 줄 단위 번역을 동시에 보내는 개수
   translate_temperature: 0.3
+  # 번역 직후: 반말 대사가 존댓말·문어체로 나온 줄(전체의 약 5%)만 아래 모델로 다시 번역한다. 파일이 없으면 건너뜀.
+  # 번역 모델이 이미 Hy-MT2면 하지 않는다. 모델을 한 번 더 띄우므로 영상당 1~2분이 더 든다(해당 줄이 있을 때만).
+  polish_stiff: true
+  polish_model: models/llm/Hy-MT2-30B-A3B-Q4_K_M.gguf
   # 아래는 Qwen3(범용 모델): json 백엔드와, smi 변환 때 AI가 깨진 글자를 검수할 때 쓴다
   model: models/llm/Qwen3-8B-Q4_K_M.gguf
   port: 8090

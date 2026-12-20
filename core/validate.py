@@ -50,7 +50,37 @@ def translation_issue(text, source: str = "", target_lang: str = "ko", *,
                 remaining = remaining.replace(term, "")
             if _JA_CHAR_RE.search(remaining):
                 return "약어만 남고 한국어 대사 누락"
+        return annotation_issue(text, source)
     return None
+
+
+_PAREN_RE = re.compile(r"[ \t]*[\(（][^\)）]*[\)）][ \t]*")
+_NOTE_RE = re.compile(r"\*\*|가능성\s*\d|번역했습니다|번역이 어렵|번역이 가능|문맥에 따라|문맥이 (?:없|불분명)|예시를 제시")
+
+
+def _long_notes(text: str):
+    return [m for m in _PAREN_RE.finditer(text) if len(re.sub(r"[\s\W]", "", m.group())) >= 6]
+
+
+def annotation_issue(text: str, source: str = "") -> str | None:
+    """모델이 번역 뒤에 붙이는 해설·주석(괄호 설명, 마크다운, 여러 해석 나열)을 찾는다.
+    원문에 괄호가 있으면 대사 안의 괄호일 수 있어 검사하지 않는다."""
+    if re.search(r"[\(（]", source):
+        return None
+    if _NOTE_RE.search(text) or _long_notes(text):
+        return "주석·해설 포함"
+    return None
+
+
+def strip_annotations(text: str, source: str = "") -> str:
+    """주석만 걷어낸 대사. 걷어낼 게 없거나 걷어내도 주석이 남으면 원문 그대로 돌려준다."""
+    if annotation_issue(text, source) is None:
+        return text
+    cleaned = text
+    for m in reversed(_long_notes(cleaned)):
+        cleaned = cleaned[:m.start()] + " " + cleaned[m.end():]
+    cleaned = " ".join(cleaned.split())
+    return text if not cleaned or annotation_issue(cleaned, source) else cleaned
 
 
 class TranslationParseError(ValueError):

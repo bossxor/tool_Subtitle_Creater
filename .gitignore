@@ -10,6 +10,9 @@ Subtitle_Tool.spec
 models/
 tools/
 
+# 개인용 설정(말투 지침·고정 용어). 저장소에 올리지 않는다
+local/
+
 # 실행 중 생기는 캐시·로그·임시 파일
 cache/
 bench/out/

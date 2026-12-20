@@ -37,6 +37,7 @@ class FakeLLM:
 class QualityTests(unittest.TestCase):
     def setUp(self):
         self.config = Config.load()
+        self.config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
         self.config.set("llm.translate_parallel", 1)
 
     def test_repeat_compression_preserves_meaning_and_identifiers(self):
@@ -216,6 +217,189 @@ class QualityTests(unittest.TestCase):
             with patch("core.pipeline.extract_audio") as extract:
                 stage_audio([video], self.config)
             extract.assert_called_once()
+
+class AnnotationStyleTests(unittest.TestCase):
+    def test_annotation_detect_and_strip(self):
+        from core.validate import annotation_issue, strip_annotations
+        note = "(문맥에 따라 의미가 달라질 수 있습니다. 일반적인 의미로 번역했습니다.) 정말 놀랐어."
+        self.assertEqual(annotation_issue(note, "びっくりした"), "주석·해설 포함")
+        self.assertEqual(strip_annotations(note, "びっくりした"), "정말 놀랐어.")
+        self.assertIsNone(annotation_issue("(웃음) 그래?", "そう？"))
+        self.assertIsNone(annotation_issue(note, "（笑）びっくり"))  # 원문에 괄호가 있으면 대사로 본다
+        only = "(번역할 일본어 텍스트가 제공되지 않았습니다.)"
+        self.assertEqual(strip_annotations(only, "あ"), only)
+
+    def test_style_issue(self):
+        from core.subtitle_review import style_issue
+        self.assertEqual(style_issue("정말 그렇게 생각하고 계신 건가요?", "うん", 2.0), "자막이 너무 김")
+        self.assertIn("딱딱", style_issue("그랬군요.", "悪い、やだよ", 2.0))
+        self.assertIsNone(style_issue("그랬어?", "そうなの？", 2.0))
+
+
+class LocalOverrideTests(unittest.TestCase):
+    def test_local_style_and_glossary_reach_prompt_per_line(self):
+        from core.segmenter import Cue
+        from core.translate_gemma import translate_cues_gemma
+        prompts = []
+
+        class Llm:
+            generation = 0
+            def complete(self, prompt, **kw):
+                prompts.append(prompt)
+                return "응"
+
+        config = Config.load()
+        config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
+        config.set("llm.extra_style", "EXTRA-STYLE-MARK")
+        config.set("llm.local_glossary", {"東京": "도쿄", "大阪": "오사카"})
+        translate_cues_gemma([Cue(0, 0, 1, "東京だよ")], Llm(), config)
+        self.assertIn("EXTRA-STYLE-MARK", prompts[0])
+        self.assertIn("東京 -> 도쿄", prompts[0])
+        self.assertNotIn("大阪", prompts[0])
+
+    def test_local_config_is_merged(self):
+        from core.config import _deep_merge
+        base = {"llm": {"a": 1, "b": 2}}
+        _deep_merge(base, {"llm": {"b": 3}, "x": 1})
+        self.assertEqual(base, {"llm": {"a": 1, "b": 3}, "x": 1})
+
+
+class HymtTests(unittest.TestCase):
+    def test_prompt_register_terms_and_context(self):
+        from core.translate_gemma import build_hymt_prompt
+        text = build_hymt_prompt("遅かったね。", "ja", "ko", "casual", terms={"東京": "도쿄"}, before=["ただいま。"], after=["ごめん。"])
+        self.assertIn("東京 translates to 도쿄", text)
+        self.assertIn("informal (반말)", text)
+        self.assertIn("ただいま。 / << / ごめん。", text)
+        self.assertTrue(text.endswith("遅かったね。"))
+        self.assertIn("polite (존댓말)", build_hymt_prompt("はい。", "ja", "ko", "polite"))
+
+    def test_backend_selected_by_model_name_and_server_args(self):
+        from core.translate_gemma import translate_server_args, uses_hymt
+        config = Config.load()
+        config.set("llm.translate_model", "models/llm/Hy-MT2-30B-A3B-Q4_K_M.gguf")
+        self.assertTrue(uses_hymt(config))
+        self.assertIn("--cpu-moe", translate_server_args(config))
+        config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
+        self.assertFalse(uses_hymt(config))
+        self.assertIn("--no-jinja", translate_server_args(config))
+
+    def test_hymt_path_uses_chat_endpoint(self):
+        from core.segmenter import Cue
+        from core.translate_gemma import translate_cues_gemma
+        sent = []
+
+        class Llm:
+            generation = 0
+            def chat_user(self, prompt, **kw):
+                sent.append(prompt)
+                return "다녀왔어."
+            def complete(self, *a, **k):
+                raise AssertionError("gemma endpoint must not be used")
+
+        config = Config.load()
+        config.set("llm.translate_model", "models/llm/Hy-MT2-30B-A3B-Q4_K_M.gguf")
+        out, _ = translate_cues_gemma([Cue(0, 0, 1, "ただいま。")], Llm(), config)
+        self.assertEqual(out[0], "다녀왔어.")
+        self.assertIn("ただいま。", sent[0])
+
+
+class HymtLeak(unittest.TestCase):
+    def test_hymt_context_leak_is_retried_without_context(self):
+        from core.segmenter import Cue
+        from core.translate_gemma import translate_cues_gemma
+        prompts = []
+
+        class Llm:
+            generation = 0
+            def chat_user(self, prompt, **kw):
+                prompts.append(prompt)
+                return "<< 앞 문장 / 지금 문장" if "Context" in prompt else "지금 문장"
+            def complete(self, *a, **k):
+                raise AssertionError
+
+        config = Config.load()
+        config.set("llm.translate_model", "models/llm/Hy-MT2-30B-A3B-Q4_K_M.gguf")
+        out, _ = translate_cues_gemma([Cue(0, 0, 1, "ねえ。"), Cue(1, 1.5, 2.5, "あのさ。")], Llm(), config)
+        self.assertEqual(out[1], "지금 문장")
+
+
+class PolishStiffTests(unittest.TestCase):
+    def test_only_stiff_casual_lines_are_retranslated(self):
+        from core.segmenter import Cue
+        from core.translate import TranslateReport
+        from core.translate_gemma import polish_stiff_lines, stiff_ids
+
+        cues = [Cue(0, 0, 1, "いいから入れよ"), Cue(1, 1, 2, "ちょっと待ってください。"),
+                Cue(2, 2, 3, "見せてどうぞ"), Cue(3, 3, 4, "彼には頭が上がらない。")]
+        ko = {0: "됐으니까 들어와", 1: "잠시만 기다려 주세요.", 2: "보여주세요", 3: "꼼짝 못 한다."}
+        self.assertEqual(stiff_ids(cues, ko, TranslateReport(total=4)), [2, 3])
+        sent = []
+
+        class Llm:
+            generation = 0
+            def chat_user(self, prompt, **kw):
+                sent.append(prompt)
+                return "꼼짝 못 해" if prompt.strip().endswith("上がらない。") else "보여줘"
+
+        config = Config.load()
+        config.set("llm.translate_model", "models/llm/plamo-3-translate-8b-Q4_K_M.gguf")
+        report = TranslateReport(total=4)
+        changed = polish_stiff_lines(cues, ko, report, Llm(), config)
+        self.assertEqual(changed, 2)
+        self.assertEqual((ko[2], ko[3], ko[1]), ("보여줘", "꼼짝 못 해", "잠시만 기다려 주세요."))
+        self.assertEqual(len(sent), 2)
+
+    def test_keeps_original_when_polish_is_still_stiff(self):
+        from core.segmenter import Cue
+        from core.translate import TranslateReport
+        from core.translate_gemma import polish_stiff_lines
+
+        class Llm:
+            generation = 0
+            def chat_user(self, prompt, **kw):
+                return "보여주세요"
+
+        config = Config.load()
+        ko = {0: "보여주세요"}
+        self.assertEqual(polish_stiff_lines([Cue(0, 0, 1, "見せてどうぞ")], ko, TranslateReport(total=1), Llm(), config), 0)
+
+    def test_disabled_for_hymt_and_when_off(self):
+        from core.translate_gemma import polish_model_path
+        config = Config.load()
+        config.set("llm.translate_model", "models/llm/Hy-MT2-30B-A3B-Q4_K_M.gguf")
+        self.assertIsNone(polish_model_path(config))
+        config.set("llm.translate_model", "models/llm/plamo-3-translate-8b-Q4_K_M.gguf")
+        config.set("llm.polish_stiff", False)
+        self.assertIsNone(polish_model_path(config))
+
+
+class PlamoTests(unittest.TestCase):
+    def test_request_and_endpoint(self):
+        from core.segmenter import Cue
+        from core.translate_gemma import plamo_request, translate_cues_gemma, translate_server_args, uses_plamo
+        body = plamo_request("遅かったね。", "ja", "ko", {"東京": "도쿄"}, ["ただいま。"], [])
+        self.assertEqual(body["chat_template_kwargs"]["glossary"], [{"source": "東京", "target": "도쿄"}])
+        self.assertIn("ただいま。", body["chat_template_kwargs"]["context"])
+        sent = []
+
+        class Llm:
+            generation = 0
+            def chat_user(self, prompt, **kw):
+                sent.append((prompt, kw["extra"]))
+                return "늦었네."
+            def complete(self, *a, **k):
+                raise AssertionError("gemma endpoint must not be used")
+
+        config = Config.load()
+        config.set("llm.translate_model", "models/llm/plamo-3-translate-8b-Q4_K_M.gguf")
+        self.assertTrue(uses_plamo(config))
+        self.assertIn("--no-prefill-assistant", translate_server_args(config))
+        out, _ = translate_cues_gemma([Cue(0, 0, 1, "遅かったね。")], Llm(), config)
+        self.assertEqual(out[0], "늦었네.")
+        self.assertEqual(sent[0][0], "遅かったね。")
+        self.assertEqual(sent[0][1]["chat_template_kwargs"]["target_lang"], "ko")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

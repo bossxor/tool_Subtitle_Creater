@@ -17,7 +17,8 @@ from uuid import uuid4
 from core.encoding_fix import detect_and_decode
 from core.errors import PipelineCancelled
 from core.segmenter import Cue, cues_from_json, cues_to_json
-from core.validate import translation_issue
+from core.textfix import is_stiff
+from core.validate import strip_annotations, translation_issue
 from core.writers import DisplayCue, build_display_cues
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,11 @@ def _save_manifest(path: Path, data: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def line_key(text: str) -> str:
+    """줄 내용의 짧은 지문. 도구가 쓴 줄과 사람이 고친 줄을 구분하는 데 쓴다."""
+    return hashlib.sha1(" ".join(text.split()).encode("utf-8")).hexdigest()[:12]
+
+
 def record_generation(path: Path, video: Path, cues: list[Cue], config, *, report=None, glossary=None,
                       output_source_indices: list[int | None] | None = None) -> None:
     """Sidecar is deliberately independent of optional human-readable work logs."""
@@ -63,6 +69,7 @@ def record_generation(path: Path, video: Path, cues: list[Cue], config, *, repor
         "glossary": glossary or {},
         "model": config.get("llm.translate_model") if config.get("llm.translate_backend") == "translategemma" else config.get("llm.model"),
         "output_times": [[c.start, c.end] for c in parsed],
+        "line_keys": [line_key(c.text) for c in parsed],
         "quality": {"status": report.status, "summary": report.summary()} if report else {},
     }
     if output_source_indices is not None:
@@ -114,6 +121,9 @@ class SubtitleEntry:
         if 0 <= row < len(self.source_cues):
             return self.source_cues[row]
         return None
+
+    # 이 도구가 쓴 줄(사람이 고치지 않은 줄) 번호. 구분할 근거가 없으면 비어 있다.
+    tool_rows: set[int] = field(default_factory=set)
 
 
 def _seconds(value: str) -> float:
@@ -212,6 +222,14 @@ def _same_cues(left, right) -> bool:
         and " ".join(a.text.split()) == " ".join(b.text.split()) for a, b in zip(left, right))
 
 
+def _same_rows(left, right) -> set[int] | None:
+    """구간 수와 시간이 모두 같고 절반 이상의 줄이 같을 때, 텍스트까지 같은 줄 번호. 아니면 None."""
+    if len(left) != len(right) or not all(abs(a.start - b.start) < 0.011 and abs(a.end - b.end) < 0.011 for a, b in zip(left, right)):
+        return None
+    rows = {i for i, (a, b) in enumerate(zip(left, right)) if " ".join(a.text.split()) == " ".join(b.text.split())}
+    return rows if len(rows) * 2 >= len(left) else None
+
+
 def _legacy_source(entry: SubtitleEntry, config, cancel_check=None) -> None:
     """Content match only: a familiar filename alone never proves provenance."""
     stem = re.sub(r"\.(?:ko|ja|en)$", "", entry.path.stem, flags=re.I)
@@ -243,6 +261,13 @@ def _legacy_source(entry: SubtitleEntry, config, cancel_check=None) -> None:
                             entry.source_cues = cues
                             entry.metadata = {"source_language": "ja", "target_language": "ko", "source_cues": cues_to_json(cues)}
                             return
+                        same = _same_rows(entry.cues, display)
+                        if same is not None:  # 시간은 그대로이고 일부 줄만 다름 = 사람이 고친 줄이 섞인 자막
+                            entry.origin = "캐시 일치(일부 직접 수정)"
+                            entry.source_cues = cues
+                            entry.tool_rows = same
+                            entry.metadata = {"source_language": "ja", "target_language": "ko", "source_cues": cues_to_json(cues)}
+                            return
                 except (OSError, ValueError, TypeError, KeyError):
                     continue
 
@@ -265,6 +290,9 @@ def inspect_subtitle(path: Path, config, *, legacy: bool = True, cancel_check=No
             entry.metadata = metadata
             entry.confirmed = metadata.get("output_sha256") == entry.digest
             entry.origin = "생성 확인" if entry.confirmed else "수정됨"
+            keys = metadata.get("line_keys")
+            if not entry.confirmed and isinstance(keys, list) and len(keys) == len(entry.cues):
+                entry.tool_rows = {i for i, (key, cue) in enumerate(zip(keys, entry.cues)) if key == line_key(cue.text)}
             output_times = metadata.get("output_times", [])
             if len(output_times) != len(entry.cues) or any(
                 len(times) != 2 or abs(c.start - times[0]) > .011 or abs(c.end - times[1]) > .011
@@ -301,12 +329,44 @@ def inspect_subtitle(path: Path, config, *, legacy: bool = True, cancel_check=No
         _legacy_source(entry, config, cancel_check)
     if len(entry.source_cues) != len(entry.cues):
         entry.source_cues = []
+    if entry.confirmed:
+        entry.tool_rows = set(range(len(entry.cues)))
+    elif not entry.source_cues:
+        entry.tool_rows = set()
     source_by_row = {i: c.text for i, c in enumerate(entry.source_cues)}
+    korean = entry.metadata.get("target_language", "ko") == "ko"
+    max_cps = config.get("subtitle.max_cps", 15)
     for i, cue in enumerate(entry.cues):
-        issue = translation_issue(cue.text, source_by_row.get(i, ""), entry.metadata.get("target_language", "ko"), glossary=glossary_for_row(entry, i))
-        if issue:
-            entry.issues.append((i, issue))
+        source = source_by_row.get(i, "")
+        found = [translation_issue(cue.text, source, entry.metadata.get("target_language", "ko"), glossary=glossary_for_row(entry, i))]
+        if korean:
+            found += [style_issue(cue.text, source, cue.end - cue.start, max_cps)]
+        found = [text for text in found if text]
+        if found:
+            entry.issues.append((i, " · ".join(found)))
     return entry
+
+
+def style_issue(text: str, source: str, duration: float, max_cps: float = 15) -> str | None:
+    """길이·말투 점검. 의미는 보지 않고, 짧은 대사에 비해 길거나 반말 대사가 존댓말인 줄만 가린다."""
+    size = len(re.sub(r"\s", "", text))
+    short_source = 0 < len(re.sub(r"\s", "", source)) <= 6
+    if size >= 12 and (size / max(duration, .1) > max_cps * 1.3 or (short_source and size >= 14)):
+        return "자막이 너무 김"
+    if source and is_stiff(source, text):
+        return "말투가 딱딱함(반말 대사를 존댓말로)"
+    return None
+
+
+def annotation_fixes(entry: SubtitleEntry) -> dict[int, str]:
+    """AI 없이 주석·해설만 걷어낸 줄. 걷어낸 뒤 번역 검사를 통과하는 줄만 돌려준다."""
+    fixes = {}
+    for i, cue in enumerate(entry.cues):
+        source = entry.source_cues[i].text if entry.source_cues else ""
+        cleaned = strip_annotations(cue.text, source)
+        if cleaned != cue.text and not translation_issue(cleaned, source, entry.metadata.get("target_language", "ko")):
+            fixes[i] = cleaned
+    return fixes
 
 
 def apply_changes(entry: SubtitleEntry, replacements: dict[int, str], *,
@@ -342,7 +402,8 @@ def apply_changes(entry: SubtitleEntry, replacements: dict[int, str], *,
         temporary.unlink(missing_ok=True)
     if entry.confirmed and entry.metadata:
         metadata = dict(entry.metadata, output_sha256=file_hash(entry.path), version=1,
-                        output_times=[[c.start, c.end] for c in entry.cues])
+                        output_times=[[c.start, c.end] for c in entry.cues],
+                        line_keys=[line_key(replacements.get(i, c.text)) for i, c in enumerate(entry.cues)])
         if glossary_by_row is not None and entry.source_cues:
             previous = metadata.get("glossary_by_row", {})
             row_glossaries = dict(previous) if isinstance(previous, dict) else {}
@@ -356,3 +417,11 @@ def apply_changes(entry: SubtitleEntry, replacements: dict[int, str], *,
         except OSError:
             logger.exception("자막은 적용됐지만 생성 이력을 갱신하지 못했습니다: %s", entry.path)
     return backup
+
+
+def auto_targets(entry: SubtitleEntry) -> tuple[list[int], int]:
+    """'알아서 개선' 대상 줄(점검 필요 + 이 도구가 쓴 줄)과, 점검은 필요하지만 건드리지 않는 줄 수.
+    직접 고친 줄이나 출처를 알 수 없는 줄은 점검에 걸려도 대상에서 뺀다."""
+    flagged = [row for row, _ in entry.issues]
+    mine = [row for row in flagged if row in entry.tool_rows]
+    return mine, len(flagged) - len(mine)

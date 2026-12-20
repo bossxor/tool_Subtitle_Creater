@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtCore import QEventLoop, QThread, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from core.audio import AudioExtractionError, extract_audio
 from core.config import Config
@@ -179,6 +179,14 @@ class GuiTests(unittest.TestCase):
         loop = QEventLoop()
         QTimer.singleShot(milliseconds, loop.quit)
         loop.exec()
+
+    def test_setup_order_follows_pipeline(self):
+        self.assertTrue(self.window.file_box.title().startswith("01"))
+        self.assertTrue(self.window.output_section.title().startswith("02"))
+        self.assertTrue(self.window.options_section.title().startswith("03"))
+        labels = [label.text() for label in self.window.options_section.findChildren(QLabel)]
+        order = [text for text in ("음성 인식:", "번역 품질:", "자막 형식:", "처리 방식:") if any(text in item for item in labels)]
+        self.assertEqual(order, ["음성 인식:", "번역 품질:", "자막 형식:", "처리 방식:"])
 
     def test_small_window_and_config_defaults(self):
         self.window.resize(980, 640)

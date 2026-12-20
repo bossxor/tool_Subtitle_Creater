@@ -23,7 +23,7 @@ DIST_APP = ROOT / "dist" / "Subtitle_Tool"
 PRESERVE_DIR = ROOT / "dist_preserve"
 # exe 폴더 안에 쌓이는 사용자 데이터. PyInstaller는 빌드 때 dist/Subtitle_Tool을 통째로 지우므로
 # (캐시에는 몇 시간짜리 음성 인식/번역 결과가 들어 있을 수 있다) 빌드 전에 빼 뒀다가 되돌린다.
-USER_DATA = ("cache", "models", "tools")
+USER_DATA = ("cache", "models", "tools", "local")
 
 
 def preserve_user_data() -> dict[str, tuple[str, str]]:

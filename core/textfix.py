@@ -157,6 +157,15 @@ _END_STRIP_RE = re.compile(r"[\s、。！？!?…・〜~]+$")
 _SENTENCE_SPLIT_RE = re.compile(r"[。！？!?…]+")
 
 
+_STIFF_RE = re.compile(r"(?:요|니다|세요|습니까|십시오)[.!?…~ ]*$")
+_STIFF_PLAIN_RE = re.compile(r"(?:요|니다|세요|습니까|십시오|[가-힣]다)[.!?…~ ]*$")
+
+
+def is_stiff(source: str, text: str, plain: bool = False) -> bool:
+    """반말인 일본어 대사가 존댓말(plain=True면 문어체 '~다'까지)로 번역됐는지. 어미만 보는 규칙이라 틀릴 수 있다."""
+    return japanese_register(source) == "casual" and bool((_STIFF_PLAIN_RE if plain else _STIFF_RE).search(text.strip()))
+
+
 def japanese_register(text: str) -> str | None:
     """'polite'(존댓말), 'casual'(반말), 또는 확실치 않으면 None.
 

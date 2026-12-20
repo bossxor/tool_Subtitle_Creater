@@ -24,7 +24,7 @@ from core.llm import LlamaServer
 from core.segmenter import Cue, build_cues, cues_from_json, cues_to_json
 from core.stt import STTEngine, confidence_summary, words_from_json, words_to_json
 from core.translate import TranslateReport, translate_cues
-from core.translate_gemma import translate_cues_gemma
+from core.translate_gemma import polish_model_path, polish_stiff_lines, stiff_ids, translate_cues_gemma, translate_server_args, uses_hymt
 from core.worklog import WorkLog
 from core.writers import build_display_cues, write_ass, write_smi, write_srt
 from core.validate import translation_issue
@@ -380,9 +380,9 @@ def stage_translate(
         model_path = config.resolve_path("llm.translate_model")
         port = config.get("llm.translate_port", 8092)  # Qwen 서버(8090)와 포트를 나눠서 서로 안 섞이게 한다
         ctx = config.get("llm.translate_ctx_size", 4096)
-        extra_args = config.get("llm.translate_extra_args", ["--no-jinja"])
+        extra_args = translate_server_args(config)
         translate_fn = translate_cues_gemma
-        ngl_key = "llm.translate_n_gpu_layers"
+        ngl_key = "llm.hymt_n_gpu_layers" if uses_hymt(config) else "llm.translate_n_gpu_layers"
     else:
         model_path = config.resolve_path("llm.model")
         port = config.get("llm.port", 8090)
@@ -433,7 +433,41 @@ def stage_translate(
             results[v] = ko_map
     finally:
         server.stop()
+    if use_gemma:
+        _polish_stiff(pending, cues_map, results, reports, config, glossary, log_dir, progress_cb, cancel_check, worklog)
     return results
+
+
+def _polish_stiff(pending, cues_map, results, reports, config, glossary, log_dir, progress_cb, cancel_check, worklog) -> None:
+    """번역 직후 단계: 반말 대사가 존댓말로 나온 줄만 Hy-MT2로 다시 번역한다. 실패해도 기존 번역은 그대로 둔다."""
+    model = polish_model_path(config)
+    todo = [v for v in pending if model and stiff_ids(cues_map[v], results[v], reports[v])]
+    if not todo:
+        return
+    _check_cancel(cancel_check)
+    _report(progress_cb, f"말투 다듬기: 딱딱한 줄 다시 번역 ({model.name})")
+    try:
+        server = _start_server_with_fallback(config, model, config.get("llm.translate_port", 8092),
+                                             config.get("llm.translate_ctx_size", 4096),
+                                             ["--jinja", "-fa", "on", "--cpu-moe"], log_dir / "llama-server.log", "llm.hymt_n_gpu_layers")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("말투 다듬기 모델 시작 실패, 건너뜀: %s", str(e).splitlines()[0])
+        return
+    try:
+        for v in todo:
+            _check_cancel(cancel_check)
+            changed = polish_stiff_lines(cues_map[v], results[v], reports[v], server, config, cancel_check)
+            if changed:
+                cache_file = _translation_cache_file(v, cues_map[v], config, glossary)
+                _write_json(cache_file, {"version": 2, "translations": {str(k): val for k, val in results[v].items()}, "report": asdict(reports[v])})
+            if worklog:
+                worklog.event("말투 다듬기", v.name, "완료", f"딱딱한 줄 {changed}개를 반말로 다시 번역")
+    except PipelineCancelled:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning("말투 다듬기 중 오류, 기존 번역을 유지함: %s", e)
+    finally:
+        server.stop()
 
 
 def stage_write(

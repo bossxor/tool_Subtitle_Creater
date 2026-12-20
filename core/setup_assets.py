@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 ProgressCB = Optional[Callable[[str, int, int], None]]  # (label, downloaded_bytes, total_bytes)
 
-LLAMA_CPP_VERSION = "b11070"
+LLAMA_CPP_VERSION = "b13545"  # PLaMo 3(plamo3 토크나이저)는 b11070에서 로드 실패. MoE 속도도 b13545가 나음
 LLAMA_CPP_BASE = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_CPP_VERSION}"
 LLAMA_CPP_ASSETS = [
     f"llama-{LLAMA_CPP_VERSION}-bin-win-cuda-12.4-x64.zip",
@@ -34,6 +34,8 @@ LLM_FILE = "Qwen3-8B-Q4_K_M.gguf"
 TRANSLATE_REPO = "mradermacher/translategemma-12b-it-GGUF"
 TRANSLATE_FILE = "translategemma-12b-it.IQ4_XS.gguf"
 TRANSLATE_QUALITY_FILE = "translategemma-27b-it.Q4_K_M.gguf"
+TRANSLATE_PLAMO_FILE = "plamo-3-translate-8b-Q4_K_M.gguf"  # 일본어 중심 번역 전용 8B. GPU에 다 올라가 가장 빠르다
+TRANSLATE_BEST_FILE = "Hy-MT2-30B-A3B-Q4_K_M.gguf"  # 번역 전용 MoE(30B 중 3B 활성). 전문가는 RAM/CPU에서 돈다
 
 
 @dataclass
@@ -108,7 +110,9 @@ def _fetch_llm(out_dir: Path) -> Callable[[ProgressCB], None]:
 
 def _fetch_translate_model(out_dir: Path, filename: str = TRANSLATE_FILE) -> Callable[[ProgressCB], None]:
     repos = {TRANSLATE_FILE: TRANSLATE_REPO,
-             TRANSLATE_QUALITY_FILE: "mradermacher/translategemma-27b-it-GGUF"}
+             TRANSLATE_QUALITY_FILE: "mradermacher/translategemma-27b-it-GGUF",
+             TRANSLATE_BEST_FILE: "tencent/Hy-MT2-30B-A3B-GGUF",
+             TRANSLATE_PLAMO_FILE: "pfnet/plamo-3-translate-8b-GGUF"}
     def _fetch(progress_cb: ProgressCB) -> None:
         if filename not in repos:
             raise ValueError(f"번역 모델 파일이 없습니다. 설정한 경로를 확인해 주세요: {out_dir / filename}")
@@ -151,7 +155,9 @@ def list_missing(config, include_verify_model: bool = False) -> list[AssetTask]:
         if not translate_model.is_file() or translate_model.stat().st_size == 0:
             tasks.append(
                 AssetTask(
-                    label="번역 모델 (TranslateGemma 27B, 16.5GB)" if translate_model.name == TRANSLATE_QUALITY_FILE else "번역 모델 (TranslateGemma 12B, 6.6GB)",
+                    label={TRANSLATE_BEST_FILE: "번역 모델 (Hy-MT2 30B, 18GB)",
+                           TRANSLATE_PLAMO_FILE: "번역 모델 (PLaMo 3 Translate 8B, 5.3GB)",
+                           TRANSLATE_QUALITY_FILE: "번역 모델 (TranslateGemma 27B, 16.5GB)"}.get(translate_model.name, "번역 모델 (TranslateGemma 12B, 6.6GB)"),
                     check_path=translate_model,
                     fetch=_fetch_translate_model(translate_model.parent, translate_model.name),
                 )
