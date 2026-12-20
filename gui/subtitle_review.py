@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (
 
 from core.errors import PipelineCancelled
 from core.subtitle_review import (
-    SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, annotation_fixes, apply_changes, auto_targets, file_hash, inspect_subtitle,
-    glossary_for_row,
+    SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, annotation_fixes, apply_changes, auto_targets, file_hash, find_video,
+    glossary_for_row, inspect_subtitle, manifest_path, recycle,
 )
 from core.writers import wrap_lines
 
@@ -74,32 +74,34 @@ class SubtitleReviewDialog(QDialog):
         self._auto_run = False
         self._kept_note = ""
         self.setAcceptDrops(True)
-        self.setWindowTitle("기존 자막 검사 · 선택 업데이트")
+        self.setWindowTitle("기존 자막 정리")
         self.setMinimumSize(600, 440)
-        self._size_for_screen(self, 1180, 780)
+        self._size_for_screen(self, 1100, 720)
         layout = QVBoxLayout(self)
-        heading = QLabel("기존 자막에서 고칠 부분을 확인하세요")
+        heading = QLabel("기존 자막 정리")
         heading.setStyleSheet("font-size: 20px; font-weight: 700;")
         layout.addWidget(heading)
-        hint = QLabel("검사는 파일을 바꾸지 않습니다. 자막 파일을 끌어다 놓아도 됩니다. '새 번역' 칸을 더블클릭해 직접 고칠 수 있고, 선택한 변경만 백업 후 적용합니다.")
+        hint = QLabel("자막 파일을 끌어다 놓거나 추가하고, 체크한 뒤 아래 버튼을 누르세요. 고친 파일은 백업이 남고, 삭제는 휴지통으로 갑니다.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         toolbar = QHBoxLayout()
-        self.add_btn = QPushButton("자막 파일 추가…")
-        self.folder_btn = QPushButton("폴더 검사…")
-        self.confirmed_btn = QPushButton("생성 확인된 파일만 선택")
+        self.add_btn = QPushButton("자막 추가…")
+        self.folder_btn = QPushButton("폴더 추가…")
+        self.confirmed_btn = QPushButton("내가 만든 것만 선택")
+        self.confirmed_btn.setToolTip("이 도구로 만든 자막(생성 이력이 있거나 작업 캐시와 일치하는 파일)만 체크합니다.")
         self.add_btn.clicked.connect(self._add_files)
         self.folder_btn.clicked.connect(self._add_folder)
         self.confirmed_btn.clicked.connect(self._select_confirmed)
         self.all_btn = QPushButton("전체 선택")
-        self.none_btn = QPushButton("전체 해제")
+        self.none_btn = QPushButton("선택 해제")
         self.all_btn.clicked.connect(lambda: self._set_all_files(Qt.Checked))
         self.none_btn.clicked.connect(lambda: self._set_all_files(Qt.Unchecked))
-        for button in (self.add_btn, self.folder_btn, self.all_btn, self.none_btn, self.confirmed_btn):
-            toolbar.addWidget(button)
         self.recursive = QCheckBox("하위 폴더 포함")
-        toolbar.addWidget(self.recursive)
+        for widget in (self.add_btn, self.folder_btn, self.recursive):
+            toolbar.addWidget(widget)
         toolbar.addStretch()
+        for widget in (self.all_btn, self.confirmed_btn, self.none_btn):
+            toolbar.addWidget(widget)
         layout.addLayout(toolbar)
         splitter = QSplitter(Qt.Vertical)
         self.files = QTableWidget(0, 5)
@@ -111,8 +113,8 @@ class SubtitleReviewDialog(QDialog):
         self.files.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
         self.files.currentCellChanged.connect(lambda *_: self._show_preview())
         splitter.addWidget(self.files)
-        detail = QWidget()
-        details = QVBoxLayout(detail)
+        self.detail = QWidget()
+        details = QVBoxLayout(self.detail)
         self.detail_label = QLabel("파일을 선택하면 문제 줄과 변경 후보를 확인할 수 있습니다.")
         self.detail_label.setWordWrap(True)
         self.detail_label.setTextFormat(Qt.PlainText)
@@ -145,30 +147,50 @@ class SubtitleReviewDialog(QDialog):
         preview_actions.addStretch()
         preview_actions.addWidget(self.details_btn)
         details.addLayout(preview_actions)
-        splitter.addWidget(detail)
-        splitter.setSizes([240, 400])
-        layout.addWidget(splitter, 1)
-        actions = QHBoxLayout()
         self.only_flagged = QCheckBox("점검 필요한 줄만 다시 번역 (직접 고친 줄 보존)")
         self.only_flagged.setChecked(True)
         self.only_flagged.setToolTip("끄면 선택한 파일의 모든 줄을 새로 번역해 비교합니다. 직접 다듬은 줄도 후보로 나옵니다.")
-        self.auto_btn = QPushButton("알아서 개선")
-        self.auto_btn.setObjectName("primaryButton")
-        self.auto_btn.setToolTip("점검에 걸린 줄 중 이 도구가 만든 줄만 고칩니다(주석 제거 + 다시 번역).\n직접 고친 줄과 출처를 알 수 없는 줄은 건드리지 않습니다.")
-        self.auto_apply = QCheckBox("확인 없이 바로 적용 (백업 남김)")
+        self.auto_apply = QCheckBox("자동 개선·주석 삭제는 바로 적용 (끄면 미리보기)")
+        self.auto_apply.setChecked(True)
         self.tone = QComboBox()
         self.tone.addItems(["말투: 원문 따라", "말투: 반말·구어체", "말투: 존댓말"])
         self.tone.setToolTip("번역 후보를 만들 때 말투를 고정합니다. 원문 따라는 일본어 문장 끝으로 판별합니다.")
         self.replace_btn = QPushButton("찾아 바꾸기…")
         self.replace_btn.setToolTip("선택한 파일의 모든 줄에서 단어를 바꾼 후보를 만듭니다. 호칭·슬랭 통일용.")
-        self.clean_btn = QPushButton("주석 자동 제거")
-        self.clean_btn.setToolTip("AI 없이 번역 뒤에 붙은 괄호 설명·해설만 지운 후보를 만듭니다.")
         self.translate_btn = QPushButton("번역 후보 만들기")
-        self.link_btn = QPushButton("원본 영상 연결…")
-        self.regenerate_btn = QPushButton("처음부터 다시 만들기…")
+        self.link_btn = QPushButton("원본 영상 직접 지정…")
         self.apply_btn = QPushButton("선택한 변경 적용")
         self.apply_btn.setEnabled(False)
-        for button in (self.replace_btn, self.clean_btn, self.translate_btn, self.link_btn, self.regenerate_btn, self.apply_btn):
+        options = QHBoxLayout()
+        for widget in (self.auto_apply, self.only_flagged, self.tone):
+            options.addWidget(widget)
+        options.addStretch()
+        details.addLayout(options)
+        advanced = QHBoxLayout()
+        advanced.addStretch()
+        for widget in (self.replace_btn, self.translate_btn, self.link_btn, self.apply_btn):
+            advanced.addWidget(widget)
+        details.addLayout(advanced)
+        self.translate_hint = QLabel()
+        self.translate_hint.setWordWrap(True)
+        self.translate_hint.setTextFormat(Qt.PlainText)
+        details.addWidget(self.translate_hint)
+        splitter.addWidget(self.detail)
+        splitter.setSizes([300, 400])
+        self.detail.hide()
+        layout.addWidget(splitter, 1)
+        actions = QHBoxLayout()
+        self.auto_btn = QPushButton("자동 개선")
+        self.auto_btn.setObjectName("primaryButton")
+        self.auto_btn.setToolTip("점검에 걸린 줄 중 이 도구가 만든 줄만 고칩니다(주석 제거 + 다시 번역).\n직접 고친 줄과 출처를 알 수 없는 줄은 건드리지 않습니다.")
+        self.clean_btn = QPushButton("주석 삭제")
+        self.clean_btn.setToolTip("AI 없이 번역 뒤에 붙은 괄호 설명·해설만 지웁니다.")
+        self.regenerate_btn = QPushButton("새로 만들기")
+        self.regenerate_btn.setToolTip("원본 영상을 찾아 음성 인식부터 다시 만듭니다. 영상은 자동으로 찾고, 못 찾으면 물어봅니다.")
+        self.delete_btn = QPushButton("자막 삭제")
+        self.delete_btn.setToolTip("체크한 자막 파일을 휴지통으로 보냅니다.")
+        for button in (self.auto_btn, self.clean_btn, self.regenerate_btn, self.delete_btn):
+            button.setMinimumHeight(36)
             actions.addWidget(button)
         self.auto_btn.clicked.connect(self._auto_improve)
         self.clean_btn.clicked.connect(self._clean_annotations)
@@ -176,30 +198,28 @@ class SubtitleReviewDialog(QDialog):
         self.translate_btn.clicked.connect(lambda: self._translate())
         self.link_btn.clicked.connect(self._link_video)
         self.regenerate_btn.clicked.connect(self._regenerate)
+        self.delete_btn.clicked.connect(self._delete)
         self.apply_btn.clicked.connect(self._apply)
-        options = QHBoxLayout()
-        options.addWidget(self.auto_btn)
-        options.addWidget(self.auto_apply)
-        options.addWidget(self.only_flagged)
-        options.addWidget(self.tone)
-        options.addStretch()
-        layout.addLayout(options)
         layout.addLayout(actions)
-        self.translate_hint = QLabel()
-        self.translate_hint.setWordWrap(True)
-        self.translate_hint.setTextFormat(Qt.PlainText)
-        layout.addWidget(self.translate_hint)
         self.files.itemChanged.connect(lambda item: self._update_translation_action() if item.column() == 0 else None)
         self._update_translation_action()
         footer = QHBoxLayout()
-        self.status = QLabel("자막을 추가해 주세요. 출처 불명·수정된 파일은 자동 선택하지 않습니다.")
+        self.status = QLabel("자막을 추가해 주세요.")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
         footer.addWidget(self.status, 1)
+        self.detail_toggle = QPushButton("자세히 보기")
+        self.detail_toggle.setCheckable(True)
+        self.detail_toggle.toggled.connect(self._toggle_detail)
+        footer.addWidget(self.detail_toggle)
         self.cancel_btn = QPushButton("닫기")
         self.cancel_btn.clicked.connect(self._cancel_or_close)
         footer.addWidget(self.cancel_btn)
         layout.addLayout(footer)
+
+    def _toggle_detail(self, shown):
+        self.detail.setVisible(shown)
+        self.detail_toggle.setText("자세히 닫기" if shown else "자세히 보기")
 
     @staticmethod
     def _size_for_screen(dialog, width, height):
@@ -214,7 +234,7 @@ class SubtitleReviewDialog(QDialog):
     def _buttons(self):
         return [self.add_btn, self.folder_btn, self.all_btn, self.none_btn, self.confirmed_btn,
                 self.cand_all_btn, self.cand_none_btn, self.auto_btn, self.replace_btn, self.clean_btn, self.translate_btn,
-                self.link_btn, self.regenerate_btn]
+                self.link_btn, self.regenerate_btn, self.delete_btn]
 
     def _set_all_files(self, state):
         for row in range(self.files.rowCount()):
@@ -273,6 +293,13 @@ class SubtitleReviewDialog(QDialog):
         self._show_preview()
         self.status.setText(f"'{find}' → '{replace}' 후보 {total}줄. 비교 후 적용하세요." if total else "바꿀 줄이 없습니다.")
 
+    def _finish_action(self):
+        """자동 동작이 후보를 만든 뒤: 바로 적용을 켰으면 백업을 남기며 적용하고, 아니면 미리보기를 연다."""
+        if self.auto_apply.isChecked():
+            self._apply(confirm=False)
+        else:
+            self.detail_toggle.setChecked(True)
+
     def _clean_annotations(self):
         total = 0
         for entry in self._selected():
@@ -286,8 +313,11 @@ class SubtitleReviewDialog(QDialog):
                 total += len(fixes)
         self.apply_btn.setEnabled(bool(self.previews))
         self._show_preview()
-        self.status.setText(f"주석 제거 후보 {total}줄. 주석을 지워도 대사가 남지 않는 줄은 '번역 후보 만들기'로 다시 번역하세요." if total
-                            else "지울 수 있는 주석이 없습니다. 대사가 통째로 해설인 줄은 '번역 후보 만들기'로 다시 번역하세요.")
+        self.status.setText(f"주석 제거 후보 {total}줄." if total
+                            else "지울 수 있는 주석이 없습니다. 대사가 통째로 해설인 줄은 '자동 개선'으로 다시 번역하세요.")
+        self._auto_run = False
+        if total:
+            self._finish_action()
 
     def _selected(self):
         return [entry for row, entry in enumerate(self.entries)
@@ -454,7 +484,7 @@ class SubtitleReviewDialog(QDialog):
 
     def _select_confirmed(self):
         for row, entry in enumerate(self.entries):
-            self.files.item(row, 0).setCheckState(Qt.Checked if entry.confirmed and entry.editable else Qt.Unchecked)
+            self.files.item(row, 0).setCheckState(Qt.Checked if entry.origin != "출처 불명" and entry.editable else Qt.Unchecked)
 
     def _update_details_action(self):
         entry = self._current()
@@ -567,10 +597,6 @@ class SubtitleReviewDialog(QDialog):
         if not base and not rows_for:
             self.status.setText("고칠 줄이 없습니다. " + (f"점검은 필요하지만 직접 고쳤거나 출처를 알 수 없는 {kept}줄은 건드리지 않았습니다." if kept else "점검에 걸린 줄이 없습니다."))
             return
-        if self.auto_apply.isChecked() and QMessageBox.question(
-                self, "알아서 개선", f"{len(base) + len(rows_for)}개 파일을 확인 없이 바로 고칩니다.\n원본 백업을 같은 폴더에 남깁니다. 진행할까요?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-            return
         self._kept_note = f" · 직접 고쳤거나 출처 불명인 {kept}줄은 건드리지 않음" if kept else ""
         for path, fixes in base.items():
             self.previews[path] = dict(fixes)
@@ -580,8 +606,7 @@ class SubtitleReviewDialog(QDialog):
             self._show_preview()
             self.apply_btn.setEnabled(bool(self.previews))
             self.status.setText(f"주석 제거 후보 {sum(len(v) for v in base.values())}줄{self._kept_note}.")
-            if self.auto_apply.isChecked():
-                self._apply(confirm=False)
+            self._finish_action()
 
     def _translate(self, rows_for=None, base=None, auto=False):
         selected = self._selected()
@@ -672,8 +697,10 @@ class SubtitleReviewDialog(QDialog):
             entry.note = "후보 생성: " + report.summary() + " · 미번역·음역은 적용 후보에서 제외했습니다."
         self._show_preview()
         self.status.setText(f"번역 후보 준비 완료 · 변경 {sum(len(v[0]) for v in result.values())}줄{getattr(self, '_kept_note', '') if self._auto_run else ''}. 비교 후 선택한 변경만 적용하세요.")
-        if self._auto_run and self.auto_apply.isChecked():
-            QTimer.singleShot(0, lambda: self._apply(confirm=False))
+        if self._auto_run:
+            QTimer.singleShot(0, self._finish_action)
+        else:
+            self.detail_toggle.setChecked(True)
 
     def _apply(self, confirm=True):
         selected = [(entry, {row: value for row, (value, checked) in self.previews.get(entry.path, {}).items() if checked})
@@ -696,6 +723,9 @@ class SubtitleReviewDialog(QDialog):
                 messages.append(f"실패: {entry.path.name} · {error}")
         self._fill_files()
         self.apply_btn.setEnabled(bool(self.previews))
+        if self._auto_run and self._kept_note:
+            messages.append(self._kept_note.strip(" ·"))
+        self._auto_run = False
         self.status.setText("\n".join(messages))
 
     def _link_video(self):
@@ -705,21 +735,62 @@ class SubtitleReviewDialog(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, "이 자막의 원본 영상 선택", str(entry.path.parent), "영상 (*.mp4 *.mkv *.avi *.mov *.wmv *.ts *.webm *.m4v *.flv *.wav)")
         if path:
             entry.metadata["video"] = path
-            self.status.setText(f"연결: {entry.path.name} → {Path(path).name}. '처음부터 다시 만들기'로 대기열에 추가할 수 있습니다.")
+            self.status.setText(f"연결: {entry.path.name} → {Path(path).name}")
 
     def _regenerate(self):
-        videos = []
-        for entry in self._selected():
-            path = Path(entry.metadata.get("video", ""))
-            if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS:
+        selected = self._selected()
+        if not selected:
+            self.status.setText("새로 만들 자막에 체크해 주세요.")
+            return
+        videos, missing = [], []
+        for entry in selected:
+            path = find_video(entry)
+            if path is None:
+                missing.append(entry)
+            else:
                 videos.append(str(path))
+        for entry in missing:  # 못 찾은 것만 물어본다
+            path, _ = QFileDialog.getOpenFileName(self, f"'{entry.path.name}'의 원본 영상 선택 (건너뛰려면 취소)", str(entry.path.parent),
+                                                  "영상 (*.mp4 *.mkv *.avi *.mov *.wmv *.ts *.webm *.m4v *.flv *.wav)")
+            if path:
+                videos.append(path)
         if not videos:
-            self.status.setText("선택한 자막에 원본 영상이 연결되어 있지 않습니다. '원본 영상 연결'을 이용해 주세요.")
+            self.status.setText("원본 영상을 찾지 못해 새로 만들지 않았습니다.")
+            return
+        videos = list(dict.fromkeys(videos))
+        if QMessageBox.question(self, "새로 만들기", f"영상 {len(videos)}개를 음성 인식부터 처음부터 다시 만듭니다. 시간이 오래 걸리고 기존 자막은 새 결과로 바뀝니다. 진행할까요?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         if not self._confirm_discard_candidates():
             return
-        self.regenerate.emit(list(dict.fromkeys(videos)))
+        self.regenerate.emit(videos)
         self.accept()
+
+    def _delete(self):
+        selected = self._selected()
+        if not selected:
+            self.status.setText("삭제할 자막에 체크해 주세요.")
+            return
+        names = "\n".join(entry.path.name for entry in selected[:8]) + (f"\n… 외 {len(selected) - 8}개" if len(selected) > 8 else "")
+        if QMessageBox.question(self, "자막 삭제", f"체크한 자막 {len(selected)}개를 휴지통으로 보냅니다(생성 이력 파일 포함).\n{names}\n삭제할까요?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        done, errors = set(), []
+        for entry in selected:
+            try:
+                recycle(entry.path)
+                if manifest_path(entry.path).exists():
+                    recycle(manifest_path(entry.path))
+                done.add(entry.path)
+            except OSError as error:
+                errors.append(f"{entry.path.name}: {error}")
+        self.entries = [entry for entry in self.entries if entry.path not in done]
+        for path in done:
+            self.previews.pop(path, None)
+            self.preview_glossaries.pop(path, None)
+        self._fill_files()
+        self.apply_btn.setEnabled(bool(self.previews))
+        self.status.setText(f"휴지통으로 보냄 {len(done)}개" + (" · 실패 " + " / ".join(errors[:3]) if errors else ""))
 
     def _request_worker_cancel(self):
         self.worker.requestInterruption()

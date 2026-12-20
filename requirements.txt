@@ -2,6 +2,9 @@
 torch
 transformers>=5.27.0
 accelerate
+soundfile      # Cohere 음성 인식이 오디오를 읽을 때 필요
+soxr
+torchaudio     # torch와 같은 버전·같은 CUDA 빌드로 (pip install torchaudio --index-url https://download.pytorch.org/whl/cu124)
 huggingface_hub>=2.4.0
 PyYAML==6.0.3
 requests==2.34.2

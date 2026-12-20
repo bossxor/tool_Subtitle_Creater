@@ -425,3 +425,42 @@ def auto_targets(entry: SubtitleEntry) -> tuple[list[int], int]:
     flagged = [row for row, _ in entry.issues]
     mine = [row for row in flagged if row in entry.tool_rows]
     return mine, len(flagged) - len(mine)
+
+
+def find_video(entry: SubtitleEntry) -> Path | None:
+    """자막에 맞는 원본 영상을 알아서 찾는다. 생성 이력의 경로 → 같은 폴더에서 이름이 같거나 한쪽이 다른 쪽을 포함하는 영상(하나뿐일 때만)."""
+    known = Path(str(entry.metadata.get("video", "")))
+    if known.name and known.is_file():
+        return known
+    folder = entry.path.parent
+    videos = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS]
+    if known.name:
+        moved = [p for p in videos if p.name == known.name]
+        if moved:
+            return moved[0]
+    stem = re.sub(r"\.(?:ko|ja|en)$", "", entry.path.stem, flags=re.I).casefold()
+    exact = [p for p in videos if p.stem.casefold() == stem]
+    if len(exact) == 1:
+        return exact[0]
+    near = [p for p in videos if stem and (stem in p.stem.casefold() or p.stem.casefold() in stem)]
+    return near[0] if len(near) == 1 else None
+
+
+def recycle(path: Path) -> None:
+    """파일을 휴지통으로 보낸다(Windows). 휴지통을 쓸 수 없으면 OSError. 다른 OS는 바로 지운다."""
+    path = Path(path)
+    if os.name != "nt":
+        path.unlink()
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p), ("pTo", ctypes.c_void_p),
+                    ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    source = ctypes.create_unicode_buffer(str(path.resolve()) + "\0\0")
+    op = SHFILEOPSTRUCTW(None, 3, ctypes.addressof(source), None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)  # DELETE, UNDO|NOCONFIRM|SILENT|NOERRORUI
+    if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or op.fAnyOperationsAborted or path.exists():
+        raise OSError(f"휴지통으로 보내지 못했습니다: {path.name}")

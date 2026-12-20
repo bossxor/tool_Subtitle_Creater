@@ -99,6 +99,10 @@ def main() -> None:
         f"{ROOT / 'config.yaml'};.",
         "--add-data",
         f"{ROOT / 'assets'};assets",
+        # transformers가 실행 중에 불러서 PyInstaller가 못 찾는 음성 인식 의존성
+        "--collect-all", "soundfile",
+        "--collect-all", "soxr",
+        "--hidden-import", "torchaudio",
     ]
     if icon.is_file():
         args += ["--icon", str(icon)]

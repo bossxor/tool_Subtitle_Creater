@@ -94,6 +94,7 @@ class ReviewGuiTests(unittest.TestCase):
             self.assertEqual(dialog.files.item(0, 0).checkState(), Qt.Unchecked)
             dialog.all_btn.click()
             self.assertEqual(dialog.files.item(0, 0).checkState(), Qt.Checked)
+            dialog.auto_apply.setChecked(False)
             dialog.clean_btn.click()
             self.assertEqual(dialog.previews[dialog.entries[0].path], {0: ("돌아왔어?", True)})
             dialog.cand_none_btn.click()
@@ -147,14 +148,52 @@ class ReviewGuiTests(unittest.TestCase):
             self.assertEqual(entry.tool_rows, {0, 2})
             self.assertEqual(sorted(row for row, _ in entry.issues), [0, 1])
             dialog._set_all_files(Qt.Checked)
+            dialog.auto_apply.setChecked(False)
             dialog._auto_improve()
             self.assertEqual(dialog.previews[entry.path], {0: ("돌아왔어?", True)})
-            dialog._apply(confirm=False)
+            self.assertTrue(dialog.detail_toggle.isChecked())  # 미리보기 모드: 상세 창이 열림
+            dialog.auto_apply.setChecked(True)
+            dialog._auto_improve()  # 바로 적용 모드(기본)
             text = path.read_text(encoding="utf-8-sig")
             self.assertIn("돌아왔어?", text)
             self.assertIn("그렇습니다.", text)
             self.assertNotIn("문맥에 따라", text)
             self.assertTrue(list(root.glob("movie.ko.srt.backup-*")))
+
+    def test_simple_actions_select_delete_and_find_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = Config.load()
+            config.set("paths.cache_dir", str(root / "cache"))
+            made, other = root / "a.ko.srt", root / "b.srt"
+            write_srt([DisplayCue(0, 2, "응.")], made)
+            write_srt([DisplayCue(0, 2, "다운받은 자막")], other)
+            (root / "다른 이름.mp4").write_bytes(b"v")  # 자막 이름과 달라도 폴더에 영상이 하나뿐이면 찾는다는 보장은 없음
+            record_generation(made, root / "없는영상.mp4", [Cue(0, 0, 2, "うん。")], config)
+            dialog = SubtitleReviewDialog(config)
+            dialog.scan([made, other])
+            self.wait_worker(dialog)
+            dialog.confirmed_btn.click()
+            checked = [dialog.files.item(r, 0).checkState() == Qt.Checked for r in range(2)]
+            self.assertEqual(checked, [True, False])
+            dialog._set_all_files(Qt.Unchecked)
+            dialog.files.item(1, 0).setCheckState(Qt.Checked)
+            with patch("gui.subtitle_review.recycle") as recycle, patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                dialog.delete_btn.click()
+            recycle.assert_called_once_with(other)
+            self.assertEqual([e.path for e in dialog.entries], [made])
+
+    def test_find_video_uses_history_then_folder(self):
+        from core.subtitle_review import find_video
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = Config.load()
+            sub = root / "movie.ko.srt"
+            write_srt([DisplayCue(0, 2, "응.")], sub)
+            record_generation(sub, root / "old" / "movie.mp4", [Cue(0, 0, 2, "うん。")], config)
+            self.assertIsNone(find_video(inspect_subtitle(sub, config)))
+            (root / "movie.mkv").write_bytes(b"v")
+            self.assertEqual(find_video(inspect_subtitle(sub, config)), root / "movie.mkv")
 
     def test_scan_preview_apply_preserves_original_until_apply(self):
         with tempfile.TemporaryDirectory() as tmp:
