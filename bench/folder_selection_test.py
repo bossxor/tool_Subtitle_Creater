@@ -229,7 +229,7 @@ class FolderTests(unittest.TestCase):
         cleanup.assert_not_called()
         assets.assert_not_called()
         self.assertEqual(win.file_list.count(), 1)
-        self.assertEqual(win.file_list.item(0).text(), str(self.videos[0]))
+        self.assertEqual(win.file_list.item(0).data(Qt.UserRole), str(self.videos[0]))
         self.assertIsNone(win.worker)
         win.close()
 

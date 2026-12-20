@@ -17,6 +17,16 @@ from PySide6.QtWidgets import QApplication
 # 중간 굵기가 합성돼 번져 보였다. 그래서 큰 제목(800)에만 쓴다. 없으면 맑은 고딕으로 대체된다.
 FONT_STACK = "'Malgun Gothic', 'Segoe UI'"
 TITLE_FONT = "'Pretendard', 'Malgun Gothic'"
+# 아이콘은 Windows 10/11에 기본으로 있는 MDL2 아이콘 글꼴을 쓴다. Fluent Icons는 일부 아이콘이
+# 컬러 글리프라 테마 색으로 칠해지지 않아서 단색인 MDL2를 우선한다.
+ICON_FONT = "Segoe MDL2 Assets"
+ICON_FONT_FALLBACK = "Segoe Fluent Icons"
+ICONS = {
+    "video": "\uE714", "folder": "\uE8B7", "open": "\uE838", "select": "\uE8B3", "remove": "\uE738",
+    "trash": "\uE74D", "edit": "\uE70F", "play": "\uE768", "stop": "\uE71A", "palette": "\uE790",
+    "gear": "\uE713", "file": "\uE8E5", "check": "\uE930", "close": "\uE894", "bolt": "\uE945",
+    "eraser": "\uE75C", "refresh": "\uE72C", "search": "\uE721",
+}
 APP_NAME = "Sori"
 APP_TAGLINE = "로컬 자막 스튜디오"
 
@@ -51,6 +61,86 @@ DARK = {
 }
 
 THEMES = {"light": LIGHT, "dark": DARK}
+
+# 강조색 프리셋: (이름, 라이트 (accent, hover, soft, text), 다크 (...)).
+# 모두 흰/검정 글자 대비 5:1 이상, 강조 글자/연한 배경 6.5:1 이상으로 맞췄다.
+ACCENTS = {
+    "copper": ("주황", ("#a8501d", "#8d4016", "#f7e8dd", "#7a3912"), ("#ee9d62", "#f4b383", "#3a2a1d", "#f8d3b0")),
+    "blue": ("파랑", ("#1d5fb8", "#174d96", "#e3edfa", "#174a8c"), ("#7fb2f0", "#a3c8f5", "#1b2c45", "#cfe2fa")),
+    "green": ("초록", ("#1d7748", "#17603a", "#dff2e7", "#165c37"), ("#6fd3a0", "#94e0b9", "#163626", "#c4f0d8")),
+    "purple": ("보라", ("#6a3fb5", "#573293", "#eee7fa", "#55308f"), ("#b59af0", "#cbb7f5", "#2c2142", "#e2d6fa")),
+    "pink": ("분홍", ("#b3306b", "#952657", "#fae4ee", "#8f2556"), ("#f292bd", "#f6b0cf", "#42192c", "#fbd3e5")),
+}
+# 글꼴 후보: 설치돼 있고 보통 굵기가 실제로 있는 것만 고를 수 있게 보여준다(없는 굵기는 번져 보인다).
+FONT_CHOICES = [
+    ("맑은 고딕 (기본)", "Malgun Gothic"), ("Noto Sans KR", "Noto Sans KR"), ("나눔고딕", "NanumGothic"),
+    ("나눔바른고딕", "NanumBarunGothic"), ("Pretendard", "Pretendard"), ("SUIT", "SUIT"),
+    ("IBM Plex Sans KR", "IBM Plex Sans KR"), ("한컴 고딕", "Hancom Gothic"), ("함초롬돋움", "함초롬돋움"),
+    ("한컴 산뜻돋움", "Han Santteut Dotum"),
+]
+SCALES = [("작게", 0.93), ("보통", 1.0), ("크게", 1.13), ("아주 크게", 1.27)]
+_prefs = {"accent": "copper", "font": "Malgun Gothic", "scale": 1.0}
+
+
+def set_preferences(accent: str | None = None, font: str | None = None, scale: float | None = None) -> None:
+    if accent in ACCENTS:
+        _prefs["accent"] = accent
+    if font:
+        _prefs["font"] = font
+    if scale:
+        _prefs["scale"] = float(scale)
+
+
+def preferences() -> dict:
+    return dict(_prefs)
+
+
+def available_fonts() -> list[tuple[str, str]]:
+    from PySide6.QtGui import QFontDatabase
+
+    families = set(QFontDatabase.families())
+    out = []
+    for label, family in FONT_CHOICES:
+        if family in families and any(s in ("Regular", "Normal", "Medium") for s in QFontDatabase.styles(family)):
+            out.append((label, family))
+    return out or FONT_CHOICES[:1]
+
+
+def tokens(mode: str) -> dict:
+    t = dict(THEMES[mode])
+    light, dark = ACCENTS[_prefs["accent"]][1:]
+    accent, hover, soft, text = light if mode == "light" else dark
+    t.update(accent=accent, accent_hover=hover, accent_soft=soft, accent_text=text, chunk=accent, focus=accent,
+             badge_bg=soft, badge_text=text, eyebrow=text)
+    return t
+
+
+def icon_family() -> str:
+    from PySide6.QtGui import QFontDatabase
+
+    return ICON_FONT if ICON_FONT in QFontDatabase.families() else ICON_FONT_FALLBACK
+
+
+def glyph_icon(glyph: str, color: str, size: int = 20):
+    """아이콘 글꼴(Windows 기본 Segoe 아이콘)의 글자 하나를 테마 색 아이콘으로 만든다. 추가 이미지 파일이 필요 없다."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QFont, QFontDatabase, QIcon, QPainter, QPixmap
+
+    family = icon_family()
+    ratio = 2
+    pix = QPixmap(size * ratio, size * ratio)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setRenderHint(QPainter.TextAntialiasing)
+    font = QFont(family)
+    font.setPixelSize(int(size * ratio * 0.8))
+    painter.setFont(font)
+    painter.setPen(QColor(color))
+    painter.drawText(QRectF(0, 0, size * ratio, size * ratio), Qt.AlignCenter, glyph)
+    painter.end()
+    pix.setDevicePixelRatio(ratio)
+    return QIcon(pix)
 MODE_LABELS = {"auto": "자동", "light": "라이트", "dark": "다크"}
 MODE_ORDER = ("auto", "light", "dark")
 
@@ -112,7 +202,19 @@ def _chevron(mode: str) -> str:
 
 
 def build_stylesheet(mode: str = "light") -> str:
-    t = THEMES[mode]
+    import re
+
+    t = tokens(mode)
+    family = _prefs["font"]
+    font_stack = FONT_STACK if family == "Malgun Gothic" else f"'{family}', {FONT_STACK}"
+    title_font = TITLE_FONT if family == "Malgun Gothic" else font_stack
+    scale = _prefs["scale"]
+    css = _stylesheet(t, mode, font_stack, title_font)
+    # 글자 크기 설정: 모든 px 글자 크기를 같은 비율로 키운다.
+    return re.sub(r"font-size: (\d+)px", lambda m: f"font-size: {round(int(m.group(1)) * scale)}px", css)
+
+
+def _stylesheet(t: dict, mode: str, FONT_STACK: str, TITLE_FONT: str) -> str:
     chevron = _chevron(mode) if QApplication.instance() is not None else ""
     primary_fg = "#1a120c" if mode == "dark" else "#ffffff"
     return f"""
@@ -212,11 +314,19 @@ QPushButton#captionClose:hover {{ background: #d92d20; color: #ffffff; }}
 QPushButton#captionMin:pressed {{ background: #c48d00; }}
 QPushButton#captionMax:pressed {{ background: #187332; }}
 QPushButton#captionClose:pressed {{ background: #b42318; }}
+QLabel#readyHint {{ color: {t['muted']}; font-size: 14px; padding: 2px 2px 0; }}
+QLabel#readyHint[ready="true"] {{ color: {t['ok_fg']}; font-weight: 700; }}
+QLabel#sectionHint {{ color: {t['muted']}; font-size: 13px; }}
+QLabel#guide {{ color: {t['muted']}; background: {t['alt_row']}; border: 1px dashed {t['btn_border']};
+    border-radius: 12px; padding: 18px 20px; font-size: 15px; }}
+QPushButton#linkButton {{ background: transparent; border: none; color: {t['accent_text']}; padding: 4px 2px;
+    font-weight: 600; text-align: left; }}
+QPushButton#linkButton:hover {{ text-decoration: underline; }}
 """
 
 
 def build_palette(mode: str) -> QPalette:
-    t = THEMES[mode]
+    t = tokens(mode)
     p = QPalette()
     roles = {
         QPalette.Window: t["bg"], QPalette.WindowText: t["text"], QPalette.Base: t["field"],
@@ -260,7 +370,7 @@ def sync_win_caption(widget, mode: str) -> None:
     dwm = ctypes.windll.dwmapi
     dwm.DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
     dwm.DwmSetWindowAttribute.restype = ctypes.c_long
-    t = THEMES[mode]
+    t = tokens(mode)
     dark = ctypes.c_int(1 if mode == "dark" else 0)
     dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)  # DWMWA_USE_IMMERSIVE_DARK_MODE
     corner = ctypes.c_int(2)  # DWMWCP_ROUND

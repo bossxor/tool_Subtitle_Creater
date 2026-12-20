@@ -74,14 +74,14 @@ class SubtitleReviewDialog(QDialog):
         self._auto_run = False
         self._kept_note = ""
         self.setAcceptDrops(True)
-        self.setWindowTitle("기존 자막 정리")
+        self.setWindowTitle("이미 만든 자막 고치기")
         self.setMinimumSize(600, 440)
         self._size_for_screen(self, 1100, 720)
         layout = QVBoxLayout(self)
-        heading = QLabel("기존 자막 정리")
+        heading = QLabel("이미 만든 자막 고치기")
         heading.setObjectName("dialogTitle")
         layout.addWidget(heading)
-        hint = QLabel("자막 파일을 끌어다 놓거나 추가하고, 체크한 뒤 아래 버튼을 누르세요. 고친 파일은 백업이 남고, 삭제는 휴지통으로 갑니다.")
+        hint = QLabel("① 자막 파일을 끌어다 놓거나 ‘자막 추가’ → ② 고칠 파일 체크 → ③ 아래 버튼 하나만 누르면 돼요. 고친 파일은 백업이 남고, 지운 파일은 휴지통으로 가요.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         toolbar = QHBoxLayout()
@@ -216,6 +216,21 @@ class SubtitleReviewDialog(QDialog):
         self.cancel_btn.clicked.connect(self._cancel_or_close)
         footer.addWidget(self.cancel_btn)
         layout.addLayout(footer)
+        self._add_icons(getattr(parent, "_theme_mode", "light"))
+
+    def _add_icons(self, mode):
+        from gui.theme import ICONS, glyph_icon, tokens
+
+        t = tokens(mode)
+        primary = "#1a120c" if mode == "dark" else "#ffffff"
+        for button, name, color in (
+            (self.add_btn, "file", t["text"]), (self.folder_btn, "folder", t["text"]),
+            (self.all_btn, "select", t["text"]), (self.confirmed_btn, "check", t["text"]),
+            (self.none_btn, "close", t["text"]), (self.auto_btn, "bolt", primary),
+            (self.clean_btn, "eraser", t["text"]), (self.regenerate_btn, "refresh", t["text"]),
+            (self.delete_btn, "trash", t["danger"]), (self.detail_toggle, "search", t["text"]),
+        ):
+            button.setIcon(glyph_icon(ICONS[name], color, 18))
 
     def _toggle_detail(self, shown):
         self.detail.setVisible(shown)

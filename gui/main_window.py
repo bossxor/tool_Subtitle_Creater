@@ -10,8 +10,9 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QEventLoop, QObject, QSettings, Qt, QTimer
-from PySide6.QtGui import QBrush, QCursor, QDragEnterEvent, QDropEvent, QGuiApplication, QIcon
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import (QBrush, QColor, QCursor, QDesktopServices, QDragEnterEvent, QDropEvent, QFont,
+                           QGuiApplication, QIcon, QPixmap)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -19,12 +20,14 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QDialog,
+    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -52,6 +55,15 @@ from gui.progress_model import EtaEstimator, StageTracker, format_duration, form
 from gui.worker import PipelineWorker
 
 from gui.theme import (
+    ACCENTS,
+    ICONS,
+    SCALES,
+    available_fonts,
+    glyph_icon,
+    icon_family,
+    preferences,
+    set_preferences,
+    tokens,
     APP_NAME,
     APP_TAGLINE,
     MODE_LABELS,
@@ -209,6 +221,12 @@ class MainWindow(QMainWindow):
         pref = str(self._settings.value("theme", "auto"))
         self._theme_pref = pref if pref in MODE_ORDER else "auto"
         self._theme_mode = "light"
+        set_preferences(
+            accent=str(self._settings.value("accent", "copper")),
+            font=str(self._settings.value("font", "Malgun Gothic")),
+            scale=float(self._settings.value("scale", 1.0) or 1.0),
+        )
+        self._icon_buttons: list[tuple[QPushButton, str, str]] = []
         self._result_rows: list[tuple[str, str, str, str]] = []
 
         self._close_pending = False
@@ -242,19 +260,21 @@ class MainWindow(QMainWindow):
         intro.setSpacing(0)
         title = QLabel(APP_NAME)
         title.setObjectName("heroTitle")
-        description = QLabel("영상을 담고 언어만 고르면, 인식부터 번역까지 로컬에서 끝냅니다.")
+        description = QLabel("영상을 넣고 ‘자막 만들기 시작’만 누르면 끝! 인터넷 없이 내 컴퓨터에서 만들어요.")
         description.setObjectName("heroDescription")
         intro.addWidget(title)
         intro.addWidget(description)
         hero_layout.addLayout(intro)
         hero_layout.addStretch()
-        badge = QLabel("로컬 실행 · API 비용 없음")
+        badge = QLabel("무료 · 내 컴퓨터에서 실행")
         badge.setObjectName("badge")
         hero_layout.addWidget(badge)
-        self.theme_btn = QPushButton()
+        self.theme_btn = QPushButton("화면 설정")
         self.theme_btn.setObjectName("themeButton")
         self.theme_btn.setCursor(Qt.PointingHandCursor)
-        self.theme_btn.clicked.connect(self._cycle_theme)
+        self.theme_btn.setToolTip("밝기(라이트/다크), 색상, 글꼴, 글자 크기를 바꿉니다.")
+        self.theme_btn.clicked.connect(self._open_appearance)
+        self._set_icon(self.theme_btn, "palette")
         hero_layout.addWidget(self.theme_btn)
         layout.addWidget(hero)
 
@@ -288,6 +308,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(workspace, 1)
         self._load_config_options()
         self._update_file_count()
+        self._update_more_text()
         self._apply_theme()
         try:  # 자동 모드에서는 Windows의 라이트/다크 설정이 바뀌면 바로 따라간다
             QGuiApplication.styleHints().colorSchemeChanged.connect(lambda *_: self._apply_theme())
@@ -299,11 +320,8 @@ class MainWindow(QMainWindow):
     def _apply_theme(self) -> None:
         self._theme_mode = resolve_mode(self._theme_pref)
         apply_theme(self._theme_mode)
-        label = MODE_LABELS[self._theme_pref]
-        if self._theme_pref == "auto":
-            label += f" ({MODE_LABELS[self._theme_mode]})"
-        self.theme_btn.setText(f"화면 모드: {label}")
-        self.theme_btn.setToolTip("누를 때마다 자동 → 라이트 → 다크 순서로 바뀝니다.\n자동은 Windows 설정을 따릅니다.")
+        self._refresh_icons()
+        self.result_table.verticalHeader().setDefaultSectionSize(round(36 * preferences()["scale"]))
         self._show_results(self._result_rows, switch_tab=False)  # 상태 색을 새 테마로 다시 입힌다
         self._sync_open_captions()
 
@@ -318,11 +336,94 @@ class MainWindow(QMainWindow):
             if widget.isVisible():
                 sync_win_caption(widget, self._theme_mode)
 
-    def _cycle_theme(self) -> None:
-        nxt = MODE_ORDER[(MODE_ORDER.index(self._theme_pref) + 1) % len(MODE_ORDER)]
-        self._theme_pref = nxt
-        self._settings.setValue("theme", nxt)
-        self._apply_theme()
+    def _set_icon(self, button: QPushButton, name: str, role: str = "text") -> None:
+        """버튼에 아이콘을 붙인다. 색은 테마를 바꿀 때 _refresh_icons()가 다시 칠한다."""
+        self._icon_buttons.append((button, ICONS[name], role))
+
+    def _refresh_icons(self) -> None:
+        t = tokens(self._theme_mode)
+        size = round(18 * preferences()["scale"])
+        for button, glyph, role in self._icon_buttons:
+            if role == "primary":
+                color = "#1a120c" if self._theme_mode == "dark" else "#ffffff"
+            else:
+                color = t[role]
+            button.setIcon(glyph_icon(glyph, color, size))
+            button.setIconSize(QSize(size, size))
+        if hasattr(self, "empty_state"):
+            self.empty_state.setText(
+                f"<div style=\"font-family:'{icon_family()}'; font-size:34px; color:{t['accent_text']};\">{ICONS['video']}</div>"
+                "<div style='margin-top:8px; font-weight:700;'>여기에 영상을 끌어다 놓으세요</div>"
+                "<div style='margin-top:4px;'>폴더를 통째로 놓아도 돼요 · 아래 ‘영상 추가’ 버튼도 있어요</div>"
+            )
+
+    def _open_appearance(self) -> None:
+        """화면 설정: 밝기·색상·글꼴·글자 크기. 고르는 즉시 바뀌고 다음 실행에도 기억한다."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("화면 설정")
+        dlg.setMinimumWidth(440)
+        form = QFormLayout(dlg)
+        form.setVerticalSpacing(14)
+        form.setHorizontalSpacing(16)
+        prefs = preferences()
+
+        mode = QComboBox()
+        for key in MODE_ORDER:
+            mode.addItem({"auto": "자동 (Windows 따라가기)", "light": "밝게", "dark": "어둡게"}[key], key)
+        mode.setCurrentIndex(mode.findData(self._theme_pref))
+
+        accent = QComboBox()
+        t = tokens(self._theme_mode)
+        for key, (label, light, dark) in ACCENTS.items():
+            swatch = QPixmap(16, 16)
+            swatch.fill(QColor((dark if self._theme_mode == "dark" else light)[0]))
+            accent.addItem(QIcon(swatch), label, key)
+        accent.setCurrentIndex(max(0, accent.findData(prefs["accent"])))
+
+        font = QComboBox()
+        for label, family in available_fonts():
+            font.addItem(label, family)
+            font.setItemData(font.count() - 1, QFont(family), Qt.FontRole)
+        font.setCurrentIndex(max(0, font.findData(prefs["font"])))
+
+        size = QComboBox()
+        for label, value in SCALES:
+            size.addItem(label, value)
+        size.setCurrentIndex(min(range(len(SCALES)), key=lambda i: abs(SCALES[i][1] - prefs["scale"])))
+
+        preview = QLabel("미리보기 · 자막을 쉽게 만들어요. 가나다 ABC 123")
+        preview.setObjectName("guide")
+        preview.setWordWrap(True)
+
+        def changed() -> None:
+            self._theme_pref = mode.currentData()
+            set_preferences(accent=accent.currentData(), font=font.currentData(), scale=size.currentData())
+            for key, value in (("theme", self._theme_pref), ("accent", accent.currentData()),
+                               ("font", font.currentData()), ("scale", size.currentData())):
+                self._settings.setValue(key, value)
+            self._apply_theme()
+
+        for combo in (mode, accent, font, size):
+            combo.currentIndexChanged.connect(changed)
+        reset = QPushButton("처음 설정으로")
+        reset.clicked.connect(lambda: (mode.setCurrentIndex(mode.findData("auto")),
+                                       accent.setCurrentIndex(accent.findData("copper")),
+                                       font.setCurrentIndex(max(0, font.findData("Malgun Gothic"))),
+                                       size.setCurrentIndex(1)))
+        close = QPushButton("닫기")
+        close.setObjectName("primaryButton")
+        close.clicked.connect(dlg.accept)
+        buttons = QHBoxLayout()
+        buttons.addWidget(reset)
+        buttons.addStretch(1)
+        buttons.addWidget(close)
+        form.addRow("밝기", mode)
+        form.addRow("색상", accent)
+        form.addRow("글꼴", font)
+        form.addRow("글자 크기", size)
+        form.addRow(preview)
+        form.addRow(buttons)
+        dlg.exec()
 
     def _build_caption(self) -> QWidget:
         bar = QWidget()
@@ -439,15 +540,18 @@ class MainWindow(QMainWindow):
     # ---------- UI 구성 ----------
 
     def _build_file_section(self) -> QGroupBox:
-        self.file_box = QGroupBox("01  영상")
+        self.file_box = QGroupBox("01  영상 넣기")
         box = self.file_box
         v = QVBoxLayout(box)
         v.setSpacing(10)
 
         self.file_list = QListWidget()
         self.file_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.empty_state = QLabel("영상을 여기로 끌어다 놓거나\n아래 ‘영상 추가’를 눌러 시작하세요.")
+        self.empty_state = QLabel()
         self.empty_state.setObjectName("emptyState")
+        self.empty_state.setTextFormat(Qt.RichText)
+        self.empty_state.setWordWrap(True)
+        self.empty_state.setAccessibleName("여기에 영상을 끌어다 놓으세요")
         self.empty_state.setAlignment(Qt.AlignCenter)
         v.addWidget(self.empty_state)
         self.file_list.setMinimumHeight(110)
@@ -457,32 +561,44 @@ class MainWindow(QMainWindow):
         btn_row = QHBoxLayout()
         add_btn = QPushButton("영상 추가")
         add_btn.setObjectName("accentButton")
+        add_btn.setToolTip("자막을 만들 영상 파일을 고릅니다. 여러 개를 한 번에 골라도 돼요.")
         add_btn.clicked.connect(self._on_add_files)
+        self._set_icon(add_btn, "video", "accent_text")
         add_folder_btn = QPushButton("폴더 추가")
         add_folder_btn.setToolTip(
-            "폴더를 검색한 뒤, 처리할 파일과 작업을 직접 선택합니다.\n"
-            "검색만으로 변환이나 AI 작업이 시작되지 않습니다."
+            "폴더 안의 영상을 찾아서 보여줍니다. 처리할 파일을 직접 고를 수 있어요.\n"
+            "찾기만 하고, 고르기 전에는 아무 작업도 시작하지 않아요."
         )
         add_folder_btn.clicked.connect(self._on_add_folder)
+        self._set_icon(add_folder_btn, "folder")
         select_btn = QPushButton("전체 선택")
+        select_btn.setToolTip("목록의 영상을 모두 선택합니다.")
         select_btn.clicked.connect(self.file_list.selectAll)
-        remove_btn = QPushButton("선택 제거")
+        remove_btn = QPushButton("선택 빼기")
+        remove_btn.setToolTip("선택한 영상을 목록에서 뺍니다. 파일은 지워지지 않아요.")
         remove_btn.clicked.connect(self._on_remove_selected)
-        clear_btn = QPushButton("전체 지우기")
+        clear_btn = QPushButton("모두 비우기")
+        clear_btn.setToolTip("목록을 비웁니다. 파일은 지워지지 않아요.")
         clear_btn.clicked.connect(self._on_clear_all)
-        for quiet in (select_btn, remove_btn, clear_btn):
+        for quiet, icon in ((select_btn, "select"), (remove_btn, "remove"), (clear_btn, "trash")):
             quiet.setObjectName("ghostButton")
+            self._set_icon(quiet, icon, "accent_text")
         btn_row.addWidget(add_btn)
         btn_row.addWidget(add_folder_btn)
-        btn_row.addWidget(select_btn)
-        btn_row.addWidget(remove_btn)
-        btn_row.addWidget(clear_btn)
         btn_row.addStretch(1)
         v.addLayout(btn_row)
-        self.review_btn = QPushButton("기존 자막 정리…")
+        list_row = QHBoxLayout()
+        list_row.setSpacing(2)
+        list_row.addWidget(select_btn)
+        list_row.addWidget(remove_btn)
+        list_row.addWidget(clear_btn)
+        list_row.addStretch(1)
+        self.review_btn = QPushButton("이미 만든 자막 고치기…")
         self.review_btn.setObjectName("ghostButton")
-        self.review_btn.setToolTip("이미 만든 자막의 주석 삭제·자동 개선·새로 만들기·삭제를 한 번에 처리합니다.")
+        self.review_btn.setToolTip("이미 만든 자막을 자동으로 다듬거나, 주석을 지우거나, 새로 만들거나, 지웁니다.")
+        self._set_icon(self.review_btn, "edit", "accent_text")
         self.review_btn.clicked.connect(self._on_review_subtitles)
+        v.addLayout(list_row)
         review_row = QHBoxLayout()
         review_row.addWidget(self.review_btn)
         review_row.addStretch(1)
@@ -490,18 +606,32 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_output_section(self) -> QGroupBox:
-        box = QGroupBox("02  저장 위치")
-        h = QHBoxLayout(box)
+        box = QGroupBox("02  저장할 곳")
+        v = QVBoxLayout(box)
+        h = QHBoxLayout()
         self.out_dir_edit = QLineEdit()
-        self.out_dir_edit.setPlaceholderText("자막 파일이 저장될 폴더를 선택하세요")
-        browse_btn = QPushButton("찾아보기")
+        self.out_dir_edit.setPlaceholderText("영상을 넣으면 그 영상이 있는 폴더로 자동으로 정해져요")
+        self.out_dir_edit.textChanged.connect(lambda _: self._update_ready())
+        browse_btn = QPushButton("바꾸기")
+        browse_btn.setToolTip("자막을 저장할 폴더를 직접 고릅니다.")
         browse_btn.clicked.connect(self._on_browse_out_dir)
-        h.addWidget(self.out_dir_edit)
+        self._set_icon(browse_btn, "folder")
+        open_btn = QPushButton("열기")
+        open_btn.setToolTip("저장 폴더를 탐색기로 엽니다.")
+        open_btn.clicked.connect(self._open_out_dir)
+        self._set_icon(open_btn, "open")
+        h.addWidget(self.out_dir_edit, 1)
         h.addWidget(browse_btn)
+        h.addWidget(open_btn)
+        v.addLayout(h)
+        hint = QLabel("영상과 같은 폴더에 같은 이름으로 저장하면 동영상 플레이어가 자막을 자동으로 찾아요.")
+        hint.setObjectName("sectionHint")
+        hint.setWordWrap(True)
+        v.addWidget(hint)
         return box
 
     def _build_options_section(self) -> QGroupBox:
-        box = QGroupBox("03  설정")
+        box = QGroupBox("03  설정 · 그대로 둬도 돼요")
         outer = QVBoxLayout(box)
         tabs = QTabWidget()
         outer.addWidget(tabs)
@@ -534,12 +664,14 @@ class MainWindow(QMainWindow):
             self.target_lang_combo.addItem(name, code)
         self.target_lang_combo.setCurrentIndex(1)  # 한국어
 
-        form.addWidget(
-            _row(QLabel("원어:"), self.source_lang_combo, QLabel("   번역 대상:"), self.target_lang_combo)
-        )
+        src_label, dst_label = QLabel("영상 속 말:"), QLabel("자막 언어:")
+        dst_label.setMinimumWidth(src_label.sizeHint().width())
+        form.addWidget(_row(src_label, self.source_lang_combo))
+        form.addWidget(_row(dst_label, self.target_lang_combo))
 
-        stt_hint = QLabel("음성 인식: Transcribe 2.0 (GPU+RAM)")
+        stt_hint = QLabel("음성 인식: Transcribe 2.0 (그래픽카드 + 메모리 사용)")
         stt_hint.setObjectName("muted")
+        stt_hint.setWordWrap(True)
         stt_hint.setToolTip("Cohere Transcribe 2.0(2B). GPU 여유와 시스템 메모리를 함께 사용합니다.")
         form.addWidget(stt_hint)
         self.reprocess_combo = QComboBox()
@@ -558,40 +690,63 @@ class MainWindow(QMainWindow):
             self.translation_combo.addItem("사용자 지정 모델", configured_model)
             model_index = self.translation_combo.count() - 1
         self.translation_combo.setCurrentIndex(model_index)
+        for combo in (self.translation_combo, self.reprocess_combo):  # 좁은 창·큰 글자에서도 옆으로 넘치지 않게
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(14)
         self.translation_combo.setToolTip("추천: 일본어 번역 전용 8B. GPU에 다 올라가 가장 빠르고 원문에 충실합니다(말투 고정·말투 지침은 적용 안 됨).\n구어체: 번역 전용 30B(MoE). 시스템 메모리 24GB 이상 권장, 더 구어체지만 PLaMo보다 약 9배 느립니다.\n정밀 27B는 메모리 32GB 이상 권장이며 CPU를 함께 써서 훨씬 느립니다.")
         self.translation_combo.setEnabled(model_config.get("llm.translate_backend", "translategemma") == "translategemma")
         form.addWidget(_row(QLabel("번역 품질:"), self.translation_combo))
+        self.more_btn = QPushButton()
+        self.more_btn.setObjectName("linkButton")
+        self.more_btn.setCheckable(True)
+        self.more_btn.setCursor(Qt.PointingHandCursor)
+        self._set_icon(self.more_btn, "gear", "accent_text")
+        form.addWidget(self.more_btn)
+        self.advanced = QWidget()
+        adv = QVBoxLayout(self.advanced)
+        adv.setContentsMargins(0, 0, 0, 0)
+        adv.setSpacing(12)
+        form.addWidget(self.advanced)
         model_name = Path(model_config.get("llm.translate_model", "") if model_config.get("llm.translate_backend", "translategemma") == "translategemma" else model_config.get("llm.model", "")).name
         model_hint = QLabel(f"번역 모델: {model_name}\n미번역·음역은 완료와 구분해 표시합니다.")
         model_hint.setWordWrap(True)
         model_hint.setObjectName("muted")
         self.translation_combo.currentIndexChanged.connect(lambda _: model_hint.setText(
             f"번역 모델: {Path(self.translation_combo.currentData()).name}\n미번역·음역은 완료와 구분해 표시합니다."))
-        form.addWidget(model_hint)
+        adv.addWidget(model_hint)
 
         fmt_label = QLabel("자막 형식:")
         fmt_label.setToolTip("체크한 형식마다 자막 파일이 하나씩 따로 생성됩니다. 보통은 하나만 선택하세요.")
-        self.format_srt_chk = QCheckBox("SRT · 기본")
+        self.format_srt_chk = QCheckBox("SRT (추천)")
+        self.format_srt_chk.setToolTip("거의 모든 플레이어에서 열리는 기본 자막 형식이에요.")
         self.format_srt_chk.setChecked(True)
-        self.format_ass_chk = QCheckBox("ASS · 스타일")
+        self.format_ass_chk = QCheckBox("ASS")
+        self.format_ass_chk.setToolTip("글꼴·위치 같은 꾸밈을 지원하는 형식이에요.")
         self.format_ass_chk.setChecked(False)
-        self.format_smi_chk = QCheckBox("SMI · 구버전 호환")
+        self.format_smi_chk = QCheckBox("SMI")
+        self.format_smi_chk.setToolTip("옛날 플레이어용 형식이에요.")
         self.format_smi_chk.setChecked(False)
-        form.addWidget(_row(fmt_label, self.format_srt_chk, self.format_ass_chk, self.format_smi_chk))
+        adv.addWidget(_row(fmt_label, self.format_srt_chk, self.format_ass_chk, self.format_smi_chk))
 
         self.emit_source_chk = QCheckBox("원문(원어) 자막도 따로 생성")
         self.bilingual_chk = QCheckBox("이중 자막 (번역 위 · 원문 아래)")
         self.bilingual_chk.setToolTip("번역과 원문을 같은 자막 파일에 함께 표시합니다.")
-        form.addWidget(self.emit_source_chk)
-        form.addWidget(self.bilingual_chk)
-        form.addWidget(_row(QLabel("처리 방식:"), self.reprocess_combo))
+        adv.addWidget(self.emit_source_chk)
+        adv.addWidget(self.bilingual_chk)
+        adv.addWidget(_row(QLabel("처리 방식:"), self.reprocess_combo))
         form.addStretch(1)
+        for chk in (self.format_srt_chk, self.format_ass_chk, self.format_smi_chk, self.emit_source_chk, self.bilingual_chk):
+            chk.toggled.connect(lambda _: self._update_more_text())
+        self.more_btn.toggled.connect(self._toggle_advanced)
+        show = str(self._settings.value("show_advanced", "false")).lower() == "true"
+        self.more_btn.setChecked(show)
+        self.advanced.setVisible(show)
         tabs.addTab(basic, "기본")
 
         # --- 용어집 탭 ---
         glossary_tab = QWidget()
         gv = QVBoxLayout(glossary_tab)
-        glossary_hint = QLabel("등장인물 이름이나 고유명사의 번역을 고정하고 싶으면 추가하세요. (선택 사항)")
+        glossary_hint = QLabel("사람 이름처럼 늘 똑같이 번역돼야 하는 말을 적어 두세요. (안 써도 돼요)\n왼쪽에 원래 말, 오른쪽에 원하는 번역을 적습니다.")
         glossary_hint.setWordWrap(True)
         gv.addWidget(glossary_hint)
         self.glossary_table = QTableWidget(0, 2)
@@ -600,9 +755,9 @@ class MainWindow(QMainWindow):
         self.glossary_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         gv.addWidget(self.glossary_table)
         g_btn_row = QHBoxLayout()
-        g_add_btn = QPushButton("행 추가")
+        g_add_btn = QPushButton("줄 추가")
         g_add_btn.clicked.connect(lambda: self.glossary_table.insertRow(self.glossary_table.rowCount()))
-        g_del_btn = QPushButton("선택 행 삭제")
+        g_del_btn = QPushButton("선택한 줄 지우기")
         g_del_btn.clicked.connect(self._on_remove_glossary_rows)
         g_btn_row.addWidget(g_add_btn)
         g_btn_row.addWidget(g_del_btn)
@@ -612,27 +767,80 @@ class MainWindow(QMainWindow):
 
         return box
 
-    def _build_action_section(self) -> QHBoxLayout:
+    def _build_action_section(self) -> QVBoxLayout:
+        v = QVBoxLayout()
+        v.setSpacing(6)
+        self.ready_hint = QLabel()
+        self.ready_hint.setObjectName("readyHint")
+        self.ready_hint.setWordWrap(True)
+        v.addWidget(self.ready_hint)
         h = QHBoxLayout()
-        self.start_btn = QPushButton("자막 생성 시작")
+        self.start_btn = QPushButton("자막 만들기 시작")
         self.start_btn.setObjectName("primaryButton")
-        self.start_btn.setMinimumHeight(46)
+        self.start_btn.setMinimumHeight(50)
         self.start_btn.clicked.connect(self._on_start)
-        self.cancel_btn = QPushButton("취소")
+        self._set_icon(self.start_btn, "play", "primary")
+        self.cancel_btn = QPushButton("멈추기")
         self.cancel_btn.setObjectName("dangerButton")
-        self.cancel_btn.setMinimumHeight(46)
+        self.cancel_btn.setMinimumHeight(50)
         self.cancel_btn.setEnabled(False)
+        self.cancel_btn.setToolTip("작업을 멈춥니다. 끝난 단계는 저장돼서 다음에 이어서 할 수 있어요.")
         self.cancel_btn.clicked.connect(self._on_cancel)
+        self._set_icon(self.cancel_btn, "stop", "danger")
         h.addWidget(self.start_btn, stretch=3)
         h.addWidget(self.cancel_btn, stretch=1)
-        return h
+        v.addLayout(h)
+        return v
+
+    def _update_ready(self) -> None:
+        """시작 버튼 위에 지금 무엇을 하면 되는지 한 줄로 알려준다."""
+        if not hasattr(self, "ready_hint"):
+            return
+        count = self.file_list.count()
+        if count == 0:
+            text, ready = "① 먼저 영상을 넣어 주세요.", False
+        elif not self.out_dir_edit.text().strip():
+            text, ready = "② 자막을 저장할 곳을 골라 주세요.", False
+        else:
+            text, ready = f"준비 끝! 영상 {count}개 · ‘자막 만들기 시작’을 누르세요.", True
+        self.ready_hint.setText(text)
+        if self.ready_hint.property("ready") != ready:
+            self.ready_hint.setProperty("ready", ready)
+            self.ready_hint.style().unpolish(self.ready_hint)
+            self.ready_hint.style().polish(self.ready_hint)
+
+    def _toggle_advanced(self, show: bool) -> None:
+        self.advanced.setVisible(show)
+        self._settings.setValue("show_advanced", show)
+        self._update_more_text()
+
+    def _update_more_text(self) -> None:
+        if not hasattr(self, "more_btn"):
+            return
+        if self.more_btn.isChecked():
+            self.more_btn.setText("자세한 설정 접기")
+            return
+        parts = [", ".join(f.upper() for f in self._selected_formats()) or "형식 없음"]
+        if self.emit_source_chk.isChecked():
+            parts.append("원문 자막")
+        if self.bilingual_chk.isChecked():
+            parts.append("이중 자막")
+        self.more_btn.setText(f"자세한 설정 보기  ({' · '.join(parts)})")
+
+    def _open_out_dir(self) -> None:
+        path = self.out_dir_edit.text().strip()
+        if path and Path(path).is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        else:
+            self.status_label.setText("저장 폴더가 아직 없어요. ‘바꾸기’로 골라 주세요.")
 
     def _build_progress_section(self) -> QGroupBox:
         box = QGroupBox("진행 상황")
         v = QVBoxLayout(box)
         self.count_label = QLabel("")
         self.count_label.setObjectName("counts")
-        self.status_label = QLabel("준비되면 시작해 주세요")
+        self.count_label.setVisible(False)
+        self.status_label = QLabel("아직 시작하지 않았어요")
         self.status_label.setObjectName("statusText")
         self.status_label.setWordWrap(True)
         self.count_label.setWordWrap(True)
@@ -652,7 +860,14 @@ class MainWindow(QMainWindow):
         self.clock.timeout.connect(self._refresh_time)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
-        self.log_view.setPlaceholderText("작업을 시작하면 이곳에 진행 기록이 쌓입니다.\n완료된 자막은 결과 탭에서 확인하세요.")
+        self.log_view.setPlaceholderText(
+            "이렇게 쓰면 돼요\n\n"
+            "1. 왼쪽 위 칸에 영상을 끌어다 놓거나 ‘영상 추가’를 누르세요.\n"
+            "2. 저장할 곳은 자동으로 정해져요. 바꾸고 싶으면 ‘바꾸기’를 누르세요.\n"
+            "3. 아래 ‘자막 만들기 시작’을 누르면 끝!\n\n"
+            "처음 한 번은 필요한 파일을 내려받느라 시간이 걸려요.\n"
+            "진행 기록은 여기에, 만든 자막 목록은 ‘결과’ 탭에 나와요."
+        )
         self.log_view.setMaximumBlockCount(5000)
         self.result_table = QTableWidget(0, 4)
         self.result_table.setHorizontalHeaderLabels(["구분", "파일", "상태", "결과"])
@@ -665,6 +880,15 @@ class MainWindow(QMainWindow):
         v.addWidget(self.status_label)
         v.addWidget(self.progress_bar)
         v.addWidget(self.time_label)
+        self.open_result_btn = QPushButton("만든 자막 폴더 열기")
+        self.open_result_btn.setObjectName("accentButton")
+        self.open_result_btn.clicked.connect(self._open_out_dir)
+        self.open_result_btn.setVisible(False)
+        self._set_icon(self.open_result_btn, "open", "accent_text")
+        open_row = QHBoxLayout()
+        open_row.addWidget(self.open_result_btn)
+        open_row.addStretch(1)
+        v.addLayout(open_row)
         self.progress_tabs = QTabWidget()
         self.progress_tabs.addTab(self.log_view, "작업 로그")
         self.progress_tabs.addTab(self.result_table, "결과 · 0")
@@ -696,6 +920,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_counts(self) -> None:
         self.count_label.setText("\n".join(self.tracker.lines()))
+        self.count_label.setVisible(bool(self.count_label.text()))
 
     def _folder_result_rows(self, plan) -> list[tuple[str, str, str, str]]:
         rows: list[tuple[str, str, str, str]] = []
@@ -782,12 +1007,24 @@ class MainWindow(QMainWindow):
         self._add_files(files)
 
     def _add_files(self, paths: list[str]) -> None:
-        existing = {self.file_list.item(i).text() for i in range(self.file_list.count())}
+        existing = set(self._video_paths())
+        added = []
         for p in paths:
             if p and p not in existing:
-                self.file_list.addItem(p)
+                # 목록에는 파일 이름만 크게 보여주고, 전체 경로는 데이터와 툴팁에 둔다.
+                item = QListWidgetItem(Path(p).name)
+                item.setData(Qt.UserRole, p)
+                item.setToolTip(p)
+                self.file_list.addItem(item)
                 existing.add(p)
+                added.append(p)
+        # 저장 위치를 비워 두었으면 첫 영상 폴더로 정한다. 같은 폴더·같은 이름이면 플레이어가 자막을 자동으로 찾는다.
+        if added and not self.out_dir_edit.text().strip():
+            self.out_dir_edit.setText(Path(added[0]).parent.as_posix())
         self._update_file_count()
+
+    def _video_paths(self) -> list[str]:
+        return [self.file_list.item(i).data(Qt.UserRole) for i in range(self.file_list.count())]
 
     def _on_clear_all(self) -> None:
         self.file_list.clear()
@@ -795,9 +1032,10 @@ class MainWindow(QMainWindow):
 
     def _update_file_count(self) -> None:
         count = self.file_list.count()
-        self.file_box.setTitle(f"01  영상 · {count}개" if count else "01  영상")
+        self.file_box.setTitle(f"01  영상 넣기 · {count}개" if count else "01  영상 넣기")
         self.empty_state.setVisible(count == 0)
         self.file_list.setVisible(count > 0)
+        self._update_ready()
 
     def _on_remove_selected(self) -> None:
         for item in self.file_list.selectedItems():
@@ -810,19 +1048,13 @@ class MainWindow(QMainWindow):
             self.glossary_table.removeRow(r)
 
     def _on_add_folder(self) -> None:
-        out_dir = self.out_dir_edit.text().strip()
-        if not out_dir:
-            QMessageBox.information(
-                self,
-                "출력 폴더 먼저 지정",
-                "폴더째로 추가하려면 어떤 영상에 이미 자막이 있는지 확인해야 해서,\n"
-                "'2. 자막 저장 폴더'를 먼저 지정해 주세요.",
-            )
-            return
-
         folder = QFileDialog.getExistingDirectory(self, "영상이 들어있는 폴더 선택")
         if not folder:
             return
+        out_dir = self.out_dir_edit.text().strip()
+        if not out_dir:  # 저장 위치를 안 골랐으면 고른 폴더에 저장한다
+            out_dir = Path(folder).as_posix()
+            self.out_dir_edit.setText(out_dir)
 
         config = self._build_config()
         picker = FolderPickerDialog(folder, out_dir, config, self)
@@ -855,7 +1087,7 @@ class MainWindow(QMainWindow):
         self._add_files([str(video) for video in plan.generate])
         if not plan.convert_jobs and not plan.encoding_fix_jobs:
             self._show_results(self._folder_result_rows(plan))
-            self.status_label.setText(f"선택한 영상 {len(plan.generate)}개를 담았습니다. 시작 버튼을 눌러 자막을 생성하세요.")
+            self.status_label.setText(f"영상 {len(plan.generate)}개를 담았어요. ‘자막 만들기 시작’을 누르세요.")
             return
 
         converted, fixed, deleted = self._run_folder_cleanup(
@@ -951,9 +1183,16 @@ class MainWindow(QMainWindow):
     def dropEvent(self, event: QDropEvent) -> None:
         paths = []
         for url in event.mimeData().urls():
-            p = url.toLocalFile()
-            if p and Path(p).suffix.lower() in VIDEO_EXTENSIONS:
-                paths.append(p)
+            p = Path(url.toLocalFile()) if url.toLocalFile() else None
+            if p is None:
+                continue
+            if p.is_dir():  # 폴더를 놓으면 안에 있는 영상을 모두 담는다
+                paths += sorted(f.as_posix() for f in p.rglob("*") if f.suffix.lower() in VIDEO_EXTENSIONS)
+            elif p.suffix.lower() in VIDEO_EXTENSIONS:
+                paths.append(p.as_posix())
+        if not paths:
+            self.status_label.setText("영상 파일이 아니에요. mp4, mkv 같은 영상을 넣어 주세요.")
+            return
         self._add_files(paths)
 
     def _selected_formats(self) -> list[str]:
@@ -990,7 +1229,7 @@ class MainWindow(QMainWindow):
             self.reprocess_combo.setCurrentIndex(self.reprocess_combo.findData("all"))
             if not self.out_dir_edit.text().strip():
                 self.out_dir_edit.setText(str(Path(videos[0]).parent))
-            self.status_label.setText("원본 영상을 대기열에 추가했습니다. 저장 위치 확인 후 시작하세요.")
+            self.status_label.setText("원본 영상을 목록에 담았어요. 저장할 곳을 확인하고 시작하세요.")
 
         dialog.regenerate.connect(queue_regeneration)
         dialog.exec()
@@ -1009,20 +1248,20 @@ class MainWindow(QMainWindow):
     def _on_start(self) -> None:
         if self.worker is not None and self.worker.isRunning():
             return  # 이미 돌아가는 중이면 무시 (중복 실행 방지)
-        videos = [self.file_list.item(i).text() for i in range(self.file_list.count())]
+        videos = self._video_paths()
         if not videos:
-            QMessageBox.warning(self, "확인 필요", "영상을 하나 이상 추가해 주세요.")
+            QMessageBox.warning(self, "영상이 없어요", "자막을 만들 영상을 먼저 넣어 주세요.\n‘영상 추가’를 누르거나 영상을 끌어다 놓으면 돼요.")
             return
         out_dir = self.out_dir_edit.text().strip()
         if not out_dir:
-            QMessageBox.warning(self, "확인 필요", "자막을 저장할 폴더를 선택해 주세요.")
+            QMessageBox.warning(self, "저장할 곳이 없어요", "자막을 저장할 폴더를 골라 주세요.\n‘02 저장할 곳’의 ‘바꾸기’를 누르면 돼요.")
             return
         missing = [v for v in videos if not Path(v).exists()]
         if missing:
-            QMessageBox.warning(self, "파일 없음", "다음 파일을 찾을 수 없습니다:\n" + "\n".join(missing))
+            QMessageBox.warning(self, "영상을 찾을 수 없어요", "옮겨졌거나 지워진 영상이 있어요. 목록에서 빼고 다시 넣어 주세요.\n\n" + "\n".join(missing))
             return
         if not self._selected_formats():
-            QMessageBox.warning(self, "확인 필요", "자막 형식을 하나 이상 선택해 주세요 (srt/ass/smi).")
+            QMessageBox.warning(self, "자막 형식을 골라 주세요", "‘자세한 설정 보기’에서 자막 형식(SRT 추천)을 하나 이상 골라 주세요.")
             return
 
         config = self._build_config()
@@ -1038,8 +1277,8 @@ class MainWindow(QMainWindow):
             names = "\n".join(f"- {p.name}" for p in existing_files)
             reply = QMessageBox.question(
                 self,
-                "덮어쓰기 확인",
-                f"이미 같은 이름의 자막 파일이 있습니다. 덮어쓸까요?\n\n{names}",
+                "이미 자막이 있어요",
+                f"같은 이름의 자막 파일이 이미 있어요. 새로 만든 자막으로 바꿀까요?\n\n{names}",
                 QMessageBox.Yes | QMessageBox.No,
             )
             if reply != QMessageBox.Yes:
@@ -1050,8 +1289,8 @@ class MainWindow(QMainWindow):
             names = "\n".join(f"- {t.label}" for t in missing)
             reply = QMessageBox.question(
                 self,
-                "첫 실행 준비",
-                f"처음 실행할 때 필요한 파일을 받아야 합니다 (용량이 클 수 있습니다):\n{names}\n\n지금 받을까요?",
+                "처음 한 번만 준비가 필요해요",
+                f"자막을 만들려면 아래 파일을 한 번 내려받아야 해요 (용량이 커서 시간이 걸릴 수 있어요):\n{names}\n\n지금 받을까요?",
                 QMessageBox.Yes | QMessageBox.No,
             )
             if reply != QMessageBox.Yes:
@@ -1069,7 +1308,8 @@ class MainWindow(QMainWindow):
         self.settings_content.setEnabled(False)
         self.setAcceptDrops(False)
         self._refresh_counts()
-        self.status_label.setText("시작하는 중...")
+        self.status_label.setText("준비하는 중이에요…")
+        self.open_result_btn.setVisible(False)
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(True)
         self.start_btn.setEnabled(False)
@@ -1165,7 +1405,8 @@ class MainWindow(QMainWindow):
     def _on_finished_ok(self, outputs: dict) -> None:
         reports = getattr(self.worker, "reports", {})
         flagged = sum(report.status != "완료" for report in reports.values())
-        self.status_label.setText(f"처리 완료 · 검토 필요 {flagged}개" if flagged else "처리 완료")
+        self.status_label.setText(f"다 됐어요! · 확인이 필요한 영상 {flagged}개" if flagged else "다 됐어요! 자막을 저장했어요.")
+        self.open_result_btn.setVisible(True)
         self.log_view.appendPlainText(f"작업 로그: {Path(self.out_dir_edit.text().strip()) / LOG_FILENAME}")
         self.tracker.finish_all()
         self._refresh_counts()
@@ -1186,23 +1427,23 @@ class MainWindow(QMainWindow):
         self._show_results(rows)
         self._reset_run_state()
         if not self._close_pending:
-            QMessageBox.information(self, "처리 완료", f"자막 파일을 저장했습니다. 검토가 필요한 영상 {flagged}개가 있습니다.\n결과 표에서 미번역·음역 개수를 확인하세요." if flagged else "자막 파일을 저장했습니다.")
+            QMessageBox.information(self, "다 됐어요", f"자막을 저장했어요. 확인이 필요한 영상이 {flagged}개 있어요.\n‘결과’ 탭에서 번역 안 된 줄 개수를 볼 수 있어요." if flagged else "자막을 저장했어요.\n‘만든 자막 폴더 열기’로 바로 볼 수 있어요.")
 
     def _on_cancelled(self) -> None:
-        self.status_label.setText("취소됨")
+        self.status_label.setText("멈췄어요 · 다시 시작하면 이어서 해요")
         self._show_results([("자막생성", Path(v).name, "취소됨", "처리 전에 중단") for v in self._current_videos])
         self.log_view.appendPlainText("사용자 요청으로 취소되었습니다. 완료된 단계는 캐시에 남아있어 이어서 재개할 수 있습니다.")
         self._reset_run_state()
 
     def _on_failed(self, message: str) -> None:
-        self.status_label.setText("오류 발생")
+        self.status_label.setText("문제가 생겼어요 · 아래 기록을 확인하세요")
         self._show_results(
             [("자막생성", Path(v).name, "실패", message.splitlines()[0][:80]) for v in self._current_videos]
         )
         self.log_view.appendPlainText(f"오류: {message}")
         self._reset_run_state()
         if not self._close_pending:
-            QMessageBox.critical(self, "오류", f"자막 생성 중 오류가 발생했습니다:\n{message}")
+            QMessageBox.critical(self, "문제가 생겼어요", f"자막을 만드는 중에 문제가 생겼어요.\n다시 시작하면 끝난 단계부터 이어서 해요.\n\n{message}")
 
     def closeEvent(self, event) -> None:
         if self.worker is not None and self.worker.isRunning():
@@ -1211,8 +1452,8 @@ class MainWindow(QMainWindow):
                 return
             reply = QMessageBox.question(
                 self,
-                "종료 확인",
-                "작업이 진행 중입니다. 취소하고 종료할까요?",
+                "아직 만드는 중이에요",
+                "자막을 만드는 중이에요. 멈추고 닫을까요?\n끝난 단계는 저장돼서 다음에 이어서 할 수 있어요.",
                 QMessageBox.Yes | QMessageBox.No,
             )
             if reply != QMessageBox.Yes:
