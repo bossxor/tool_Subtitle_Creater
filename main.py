@@ -74,6 +74,14 @@ def main() -> int:
     except Exception:
         logging.getLogger(__name__).debug("잔여 프로세스 정리 단계에서 오류 (무시)", exc_info=True)
 
+    if sys.platform == "win32":
+        # 소스(pythonw)로 실행해도 작업 표시줄에 파이썬 대신 Sori 아이콘이 뜨게 앱 ID를 따로 준다.
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Sori.SubtitleTool")
+        except Exception:  # noqa: BLE001
+            pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     icon = ROOT / "assets" / "sori.ico"

@@ -73,13 +73,13 @@ ACCENTS = {
 }
 # 글꼴 후보: 설치돼 있고 보통 굵기가 실제로 있는 것만 고를 수 있게 보여준다(없는 굵기는 번져 보인다).
 FONT_CHOICES = [
-    ("맑은 고딕 (기본)", "Malgun Gothic"), ("Noto Sans KR", "Noto Sans KR"), ("나눔고딕", "NanumGothic"),
-    ("나눔바른고딕", "NanumBarunGothic"), ("Pretendard", "Pretendard"), ("SUIT", "SUIT"),
+    ("Pretendard (기본)", "Pretendard"), ("Noto Sans KR", "Noto Sans KR"), ("맑은 고딕", "Malgun Gothic"), ("나눔고딕", "NanumGothic"),
+    ("나눔바른고딕", "NanumBarunGothic"), ("SUIT", "SUIT"),
     ("IBM Plex Sans KR", "IBM Plex Sans KR"), ("한컴 고딕", "Hancom Gothic"), ("함초롬돋움", "함초롬돋움"),
     ("한컴 산뜻돋움", "Han Santteut Dotum"),
 ]
 SCALES = [("작게", 0.93), ("보통", 1.0), ("크게", 1.13), ("아주 크게", 1.27)]
-_prefs = {"accent": "copper", "font": "Malgun Gothic", "scale": 1.0}
+_prefs = {"accent": "copper", "font": "Pretendard", "scale": 1.0}
 
 
 def set_preferences(accent: str | None = None, font: str | None = None, scale: float | None = None) -> None:
@@ -95,9 +95,35 @@ def preferences() -> dict:
     return dict(_prefs)
 
 
+_fonts_loaded = False
+
+
+def load_bundled_fonts() -> None:
+    """assets/fonts의 Pretendard(Regular·Medium·SemiBold·Bold)를 앱에 등록한다. PC에 안 깔려 있어도 같게 보인다."""
+    global _fonts_loaded
+    if _fonts_loaded or QApplication.instance() is None:
+        return
+    from PySide6.QtGui import QFontDatabase
+
+    from core.config import ROOT
+
+    for path in sorted((ROOT / "assets" / "fonts").glob("Pretendard-*.otf")):
+        QFontDatabase.addApplicationFont(str(path))
+    _fonts_loaded = True
+
+
+def default_font() -> str:
+    """기본 글꼴: 함께 넣은 Pretendard. 보통 굵기가 없으면(파일 누락) 맑은 고딕."""
+    from PySide6.QtGui import QFontDatabase
+
+    load_bundled_fonts()
+    return "Pretendard" if "Regular" in QFontDatabase.styles("Pretendard") else "Malgun Gothic"
+
+
 def available_fonts() -> list[tuple[str, str]]:
     from PySide6.QtGui import QFontDatabase
 
+    load_bundled_fonts()
     families = set(QFontDatabase.families())
     out = []
     for label, family in FONT_CHOICES:
@@ -201,6 +227,64 @@ def _chevron(mode: str) -> str:
     return path.as_posix()
 
 
+def _mix(a: str, b: str, f: float) -> str:
+    """두 색을 f 비율(0=a, 1=b)로 섞는다. 입체감용 그라데이션 색을 토큰에서 만든다."""
+    a, b = a.lstrip("#"), b.lstrip("#")
+    ca = [int(a[i:i + 2], 16) for i in (0, 2, 4)]
+    cb = [int(b[i:i + 2], 16) for i in (0, 2, 4)]
+    return "#" + "".join(f"{round(x + (y - x) * f):02x}" for x, y in zip(ca, cb))
+
+
+_current_mode = {"mode": "light"}
+# 카드 그림자용 여백(QGroupBox QSS margin과 같아야 한다). 위쪽은 제목 자리.
+CARD_MARGIN = (8, 4, 8, 12)
+
+
+def _paint_card_shadow(widget) -> None:
+    """카드 테두리 바깥 여백에 부드러운 그림자를 겹겹이 칠한다.
+    QGraphicsDropShadowEffect는 위젯을 그림으로 떠서 글자가 흐려지므로(ClearType 꺼짐) 쓰지 않는다."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QPainter, QPainterPath
+
+    l, t, r, b = CARD_MARGIN
+    frame = QRectF(widget.rect()).adjusted(l, t, -r, -b)
+    dark = _current_mode["mode"] == "dark"
+    base = 90 if dark else 15
+    painter = QPainter(widget)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+    steps = 7
+    for i in range(steps, 0, -1):
+        grow = i * 1.1
+        path = QPainterPath()
+        path.addRoundedRect(frame.adjusted(-grow, -grow * 0.4, grow, grow + 2.5), 16 + grow, 16 + grow)
+        painter.setBrush(QColor(0, 0, 0, round(base * (1 - i / (steps + 1)) ** 1.6)))
+        painter.drawPath(path)
+    painter.end()
+
+
+class _CardShadowFilter:
+    _instance = None
+
+    @classmethod
+    def get(cls):
+        if cls._instance is None:
+            from PySide6.QtCore import QEvent, QObject
+
+            class F(QObject):
+                def eventFilter(self, obj, ev):  # noqa: N802 (Qt 이름)
+                    if ev.type() == QEvent.Paint:
+                        _paint_card_shadow(obj)
+                    return False
+
+            cls._instance = F()
+        return cls._instance
+
+
+def add_card_shadow(box) -> None:
+    box.installEventFilter(_CardShadowFilter.get())
+
+
 def build_stylesheet(mode: str = "light") -> str:
     import re
 
@@ -217,32 +301,65 @@ def build_stylesheet(mode: str = "light") -> str:
 def _stylesheet(t: dict, mode: str, FONT_STACK: str, TITLE_FONT: str) -> str:
     chevron = _chevron(mode) if QApplication.instance() is not None else ""
     primary_fg = "#1a120c" if mode == "dark" else "#ffffff"
+    dark = mode == "dark"
+    W, K = "#ffffff", "#000000"
+    # 입체감: 위는 살짝 밝게, 아래는 살짝 어둡게(빛이 위에서 오는 느낌). 테두리도 아래쪽을 진하게.
+    card_top = _mix(t['surface'], W, 0.045) if dark else W
+    card_bot = t['surface'] if dark else _mix(t['surface'], t['bg'], 0.6)
+    card_edge = _mix(t['border'], W, 0.09) if dark else _mix(t['border'], W, 0.35)
+    card_edge_bot = _mix(t['border'], K, 0.25) if dark else _mix(t['border'], K, 0.06)
+    btn_top = _mix(t['field'], W, 0.085) if dark else W
+    btn_bot = _mix(t['field'], K, 0.10) if dark else _mix(W, t['bg'], 0.9)
+    btn_hover_top = _mix(t['field'], W, 0.14) if dark else _mix(W, t['accent_soft'], 0.35)
+    btn_hover_bot = _mix(t['field'], W, 0.03) if dark else _mix(t['hover'], t['accent_soft'], 0.4)
+    btn_edge_bot = _mix(t['btn_border'], K, 0.35)
+    btn_edge_top = _mix(t['btn_border'], W, 0.12) if dark else t['btn_border']
+    field_top = _mix(t['field'], K, 0.22) if dark else _mix(t['field'], t['bg'], 0.9)
+    field_edge_top = _mix(t['field_border'], K, 0.25)
+    acc_top = _mix(t['accent'], W, 0.16 if dark else 0.10)
+    acc_bot = _mix(t['accent'], K, 0.06 if dark else 0.12)
+    acc_hover_top = _mix(t['accent_hover'], W, 0.12 if dark else 0.08)
+    acc_hover_bot = _mix(t['accent_hover'], K, 0.05 if dark else 0.10)
+    acc_edge_bot = _mix(t['accent'], K, 0.35)
+    soft_top = _mix(t['accent_soft'], W, 0.07 if dark else 0.45)
+    soft_edge = _mix(t['accent'], t['surface'], 0.55)
+    bg_glow = _mix(t['bg'], t['accent'], 0.045 if dark else 0.035)
+    grad = "qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {}, stop:1 {})".format
     return f"""
-QMainWindow, QWidget#root {{ background: {t['bg']}; }}
+QMainWindow {{ background: {t['bg']}; }}
+QWidget#root {{ background: qlineargradient(x1:0, y1:0, x2:0.7, y2:1, stop:0 {bg_glow}, stop:0.45 {t['bg']}, stop:1 {t['bg']}); }}
 QWidget {{ font-family: {FONT_STACK}; font-size: 15px; font-weight: 400; color: {t['text']}; }}
 QDialog, QMessageBox, QProgressDialog {{ background: {t['bg']}; }}
 QToolTip {{ background: {t['surface']}; color: {t['text']}; border: 1px solid {t['btn_border']}; padding: 6px 9px; font-size: 13px; }}
 QWidget#hero {{ background: transparent; }}
 QWidget#hero QLabel {{ background: transparent; }}
-QLabel#heroTitle {{ font-family: {TITLE_FONT}; color: {t['hero_title']}; font-size: 28px; font-weight: 800; letter-spacing: -0.4px; }}
+QLabel#heroTitle {{ font-family: {TITLE_FONT}; color: {t['hero_title']}; font-size: 28px; font-weight: 700; letter-spacing: -0.4px; }}
 QLabel#heroDescription {{ color: {t['hero_desc']}; font-size: 14px; }}
 QLabel#badge {{ color: {t['badge_text']}; background: {t['badge_bg']}; border-radius: 13px; padding: 6px 13px; font-size: 13px; font-weight: 600; }}
 QLabel#eyebrow {{ color: {t['eyebrow']}; font-size: 12px; font-weight: 700; }}
-QPushButton#themeButton {{ background: transparent; color: {t['text']}; border: 1px solid {t['btn_border']};
-    border-radius: 10px; padding: 7px 13px; font-weight: 500; font-size: 14px; }}
-QPushButton#themeButton:hover {{ background: {t['hover']}; border-color: {t['accent']}; }}
+QPushButton#themeButton {{ background: {grad(btn_top, btn_bot)}; color: {t['text']}; border: 1px solid {t['btn_border']};
+    border-top-color: {btn_edge_top}; border-bottom-color: {btn_edge_bot};
+    border-radius: 12px; padding: 7px 14px; font-weight: 500; font-size: 14px; }}
+QPushButton#themeButton:hover {{ background: {grad(btn_hover_top, btn_hover_bot)}; border-color: {t['accent']}; }}
 QLabel#dialogTitle {{ font-family: {TITLE_FONT}; color: {t['title']}; font-size: 22px; font-weight: 800; }}
 QLabel#muted {{ color: {t['muted']}; font-size: 14px; }}
-QLabel#emptyState {{ color: {t['muted']}; background: {t['alt_row']}; border: 1px dashed {t['btn_border']};
-    border-radius: 12px; padding: 22px; font-size: 15px; }}
-QGroupBox {{ font-weight: 700; background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 14px;
-    margin-top: 28px; padding: 20px 18px 18px; }}
-QGroupBox::title {{ subcontrol-origin: margin; left: 4px; top: 0px; padding: 0 2px;
-    color: {t['title']}; font-size: 17px; font-weight: 700; }}
+QLabel#emptyState {{ color: {t['muted']}; background: {grad(field_top, t['alt_row'])}; border: 1px dashed {t['btn_border']};
+    border-radius: 14px; padding: 22px; font-size: 15px; }}
+QGroupBox {{ background: {grad(card_top, card_bot)}; border: 1px solid {t['border']};
+    border-top-color: {card_edge}; border-bottom-color: {card_edge_bot}; border-radius: 16px;
+    margin: 4px 8px 12px 8px; padding: 18px 20px 20px; }}
+QGroupBox::title {{ color: transparent; font-size: 1px; height: 0px; }}
+QLabel#stepBadge {{ background: {grad(acc_top, acc_bot)}; color: {primary_fg}; font-weight: 700; font-size: 13px;
+    min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; border-radius: 13px; }}
+QLabel#cardTitle {{ color: {t['title']}; font-size: 17px; font-weight: 700; }}
+QLabel#cardCaption {{ color: {t['muted']}; font-size: 13px; font-weight: 600; }}
 QScrollArea {{ border: none; background: transparent; }}
 QWidget#settingsContent {{ background: transparent; }}
-QListWidget, QPlainTextEdit, QTableWidget, QLineEdit {{ background: {t['field']};
-    border: 1px solid {t['field_border']}; border-radius: 10px; padding: 8px 10px;
+QListWidget, QPlainTextEdit, QTableWidget {{ background: {t['field']};
+    border: 1px solid {t['field_border']}; border-top-color: {field_edge_top}; border-radius: 12px; padding: 8px 10px;
+    selection-background-color: {t['accent_soft']}; selection-color: {t['title']}; font-size: 15px; }}
+QLineEdit {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {field_top}, stop:0.35 {t['field']}, stop:1 {t['field']});
+    border: 1px solid {t['field_border']}; border-top-color: {field_edge_top}; border-radius: 12px; padding: 8px 10px;
     selection-background-color: {t['accent_soft']}; selection-color: {t['title']}; font-size: 15px; }}
 QLineEdit {{ min-height: 22px; }}
 QLineEdit:focus, QComboBox:focus, QListWidget:focus, QPlainTextEdit:focus, QTableWidget:focus {{
@@ -254,30 +371,41 @@ QHeaderView {{ background: transparent; }}
 QHeaderView::section {{ background: transparent; border: none; border-bottom: 1px solid {t['border']}; padding: 9px 10px;
     color: {t['muted']}; font-weight: 600; font-size: 13px; }}
 QTabWidget::pane {{ border: none; background: transparent; }}
-QTabBar::tab {{ background: transparent; color: {t['muted']}; border-radius: 9px;
-    padding: 8px 15px; margin: 0 4px 10px 0; font-weight: 600; }}
+QTabWidget::tab-bar {{ left: 0px; }}
+QTabBar {{ background: {t['hover']}; border-radius: 11px; }}
+QTabBar::tab {{ background: transparent; color: {t['muted']}; border: 1px solid transparent; border-radius: 9px;
+    padding: 6px 15px; margin: 3px; font-weight: 600; }}
 QTabBar::tab:hover {{ background: {t['hover']}; color: {t['text']}; }}
-QTabBar::tab:selected {{ background: {t['accent_soft']}; color: {t['accent_text']}; font-weight: 700; }}
-QPushButton {{ background: {t['surface']}; border: 1px solid {t['btn_border']}; border-radius: 10px;
+QTabBar::tab:selected {{ background: {btn_top}; color: {t['title']}; font-weight: 700;
+    border-color: {t['btn_border']}; border-bottom-color: {btn_edge_bot}; }}
+QTabWidget::pane {{ margin-top: 10px; }}
+QPushButton {{ background: {grad(btn_top, btn_bot)}; border: 1px solid {t['btn_border']};
+    border-top-color: {btn_edge_top}; border-bottom-color: {btn_edge_bot}; border-radius: 12px;
     padding: 9px 16px; color: {t['text']}; font-weight: 500; }}
-QPushButton:hover {{ background: {t['hover']}; border-color: {t['accent']}; }}
-QPushButton:pressed {{ background: {t['accent_soft']}; }}
+QPushButton:hover {{ background: {grad(btn_hover_top, btn_hover_bot)}; border-color: {t['accent']}; border-bottom-color: {acc_edge_bot}; }}
+QPushButton:pressed {{ background: {grad(btn_bot, btn_top)}; padding-top: 10px; padding-bottom: 8px; }}
 QPushButton:focus {{ border: 2px solid {t['focus']}; padding: 8px 15px; }}
 QPushButton:disabled {{ color: {t['disabled_text']}; background: {t['disabled_bg']}; border-color: {t['border']}; }}
 QPushButton:checked {{ background: {t['accent_soft']}; color: {t['accent_text']}; border-color: {t['accent']}; }}
-QPushButton#accentButton {{ background: {t['accent_soft']}; border-color: {t['accent']}; color: {t['accent_text']}; font-weight: 700; }}
-QPushButton#accentButton:hover {{ background: {t['accent']}; color: {primary_fg}; }}
+QPushButton#accentButton {{ background: {grad(soft_top, t['accent_soft'])}; border-color: {soft_edge};
+    border-bottom-color: {acc_edge_bot}; color: {t['accent_text']}; font-weight: 700; }}
+QPushButton#accentButton:hover {{ background: {grad(acc_top, acc_bot)}; border-color: {t['accent']}; color: {primary_fg}; }}
 QPushButton#ghostButton {{ background: transparent; border: none; color: {t['accent_text']}; padding: 7px 8px; font-weight: 400; }}
 QPushButton#ghostButton:hover {{ background: {t['hover']}; }}
 QPushButton#ghostButton:disabled {{ background: transparent; color: {t['disabled_text']}; }}
-QPushButton#primaryButton {{ background: {t['accent']}; border-color: {t['accent']};
+QPushButton#ghostButton:pressed, QPushButton#linkButton:pressed {{ background: {t['accent_soft']}; padding-top: 7px; padding-bottom: 7px; }}
+QPushButton#primaryButton {{ background: {grad(acc_top, acc_bot)}; border: 1px solid {t['accent']};
+    border-top-color: {acc_top}; border-bottom: 3px solid {acc_edge_bot}; border-radius: 14px;
     color: {primary_fg}; font-size: 16px; font-weight: 700; padding: 10px 20px; }}
-QPushButton#primaryButton:hover {{ background: {t['accent_hover']}; border-color: {t['accent_hover']}; }}
+QPushButton#primaryButton:hover {{ background: {grad(acc_hover_top, acc_hover_bot)}; border-color: {t['accent_hover']};
+    border-bottom-color: {acc_edge_bot}; }}
+QPushButton#primaryButton:pressed {{ background: {grad(acc_bot, acc_top)}; border-bottom-width: 1px; padding-top: 12px; }}
 QPushButton#primaryButton:disabled {{ background: {t['disabled_bg']}; border-color: {t['border']}; color: {t['disabled_text']}; }}
 QPushButton#dangerButton {{ color: {t['danger']}; border-color: {t['danger']}; }}
 QPushButton#dangerButton:hover {{ background: {t['danger_soft']}; }}
 QPushButton#dangerButton:disabled {{ color: {t['disabled_text']}; border-color: {t['border']}; }}
-QComboBox {{ background: {t['field']}; border: 1px solid {t['field_border']}; border-radius: 10px;
+QComboBox {{ background: {grad(btn_top, btn_bot)}; border: 1px solid {t['field_border']};
+    border-bottom-color: {_mix(t['field_border'], K, 0.3)}; border-radius: 12px;
     padding: 7px 12px; min-height: 24px; font-size: 15px; }}
 QComboBox::drop-down {{ border: none; width: 30px; subcontrol-origin: padding; subcontrol-position: center right; }}
 QComboBox::down-arrow {{ image: url({chevron}); width: 12px; height: 8px; }}
@@ -286,9 +414,9 @@ QComboBox QAbstractItemView {{ background: {t['surface']}; color: {t['text']}; b
 QCheckBox {{ spacing: 9px; padding: 4px 0; font-size: 15px; }}
 QProgressBar {{ background: {t['accent_soft']}; border: none; border-radius: 9px;
     min-height: 18px; text-align: center; color: {t['title']}; font-weight: 700; font-size: 13px; }}
-QProgressBar::chunk {{ background: {t['chunk']}; border-radius: 9px; }}
+QProgressBar::chunk {{ background: {grad(acc_top, acc_bot)}; border-radius: 9px; }}
 QLabel#counts {{ color: {t['accent_text']}; font-weight: 600; font-size: 14px; }}
-QLabel#statusText {{ font-size: 17px; font-weight: 700; color: {t['title']}; }}
+QLabel#statusText {{ font-size: 20px; font-weight: 700; color: {t['title']}; }}
 QLabel#timeLabel {{ color: {t['muted']}; font-size: 14px; padding: 2px 0 4px; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {t['scroll']}; border-radius: 4px; min-height: 30px; }}
@@ -298,7 +426,7 @@ QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
 QScrollBar::handle:horizontal {{ background: {t['scroll']}; border-radius: 4px; min-width: 30px; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0px; }}
 QSplitter::handle {{ background: transparent; width: 14px; }}
-QWidget#captionBar {{ background: {t['bg']}; border-bottom: 1px solid {t['border']}; }}
+QWidget#captionBar {{ background: transparent; border-bottom: 1px solid {t['border']}; }}
 QWidget#captionBar QLabel {{ background: transparent; }}
 QLabel#captionTitle {{ color: {t['muted']}; font-size: 13px; font-weight: 600; }}
 QPushButton#captionMin, QPushButton#captionMax, QPushButton#captionClose {{
@@ -317,8 +445,8 @@ QPushButton#captionClose:pressed {{ background: #b42318; }}
 QLabel#readyHint {{ color: {t['muted']}; font-size: 14px; padding: 2px 2px 0; }}
 QLabel#readyHint[ready="true"] {{ color: {t['ok_fg']}; font-weight: 700; }}
 QLabel#sectionHint {{ color: {t['muted']}; font-size: 13px; }}
-QLabel#guide {{ color: {t['muted']}; background: {t['alt_row']}; border: 1px dashed {t['btn_border']};
-    border-radius: 12px; padding: 18px 20px; font-size: 15px; }}
+QLabel#guide {{ color: {t['muted']}; background: {grad(field_top, t['alt_row'])}; border: 1px dashed {t['btn_border']};
+    border-radius: 14px; padding: 18px 20px; font-size: 15px; }}
 QPushButton#linkButton {{ background: transparent; border: none; color: {t['accent_text']}; padding: 4px 2px;
     font-weight: 600; text-align: left; }}
 QPushButton#linkButton:hover {{ text-decoration: underline; }}
@@ -348,6 +476,7 @@ def apply_theme(mode: str) -> None:
         return
     if app.style().objectName().lower() != "fusion":
         app.setStyle("Fusion")
+    _current_mode["mode"] = mode
     app.setPalette(build_palette(mode))
     app.setStyleSheet(build_stylesheet(mode))
 

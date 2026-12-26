@@ -27,8 +27,8 @@ LLAMA_CPP_ASSETS = [
     f"cudart-llama-bin-win-cuda-12.4-x64.zip",
 ]
 
-LLM_REPO = "Qwen/Qwen3-8B-GGUF"
-LLM_FILE = "Qwen3-8B-Q4_K_M.gguf"
+LLM_REPO = "unsloth/Qwen3.5-9B-GGUF"
+LLM_FILE = "Qwen3.5-9B-Q4_K_M.gguf"
 
 # 번역 전용 모델 (기본 번역 백엔드). 6.6GB, GPU 8GB에 올라가는 4비트 양자화본
 TRANSLATE_REPO = "mradermacher/translategemma-12b-it-GGUF"
@@ -168,7 +168,7 @@ def list_missing(config, include_verify_model: bool = False) -> list[AssetTask]:
     if (not use_gemma or include_verify_model) and not llm_model.exists():
         tasks.append(
             AssetTask(
-                label="범용 AI 모델 (Qwen3-8B, 4.7GB)",
+                label="범용 AI 모델 (Qwen3.5-9B, 5.7GB)",
                 check_path=llm_model,
                 fetch=_fetch_llm(llm_model.parent),
             )

@@ -240,15 +240,11 @@ class ReviewGuiTests(unittest.TestCase):
         self.assertEqual(window._build_config().get("pipeline.reprocess"), "all")
         window.close()
 
-    def test_quality_translation_choice_reaches_pipeline_with_one_worker(self):
+    def test_translation_choices_reach_pipeline(self):
         window = MainWindow()
-        index = next(i for i in range(window.translation_combo.count())
-                     if "27b" in window.translation_combo.itemData(i))
-        window.translation_combo.setCurrentIndex(index)
-        config = window._build_config()
-        self.assertIn("27b", config.get("llm.translate_model"))
-        self.assertEqual(config.get("llm.translate_parallel"), 1)
-        self.assertIn("32GB", window.translation_combo.toolTip())
+        self.assertEqual(window.translation_combo.count(), 2)
+        window.translation_combo.setCurrentIndex(1)
+        self.assertIn("Hy-MT2", window._build_config().get("llm.translate_model"))
         window.close()
 
     def test_stt_model_dir_comes_from_config(self):

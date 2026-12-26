@@ -81,7 +81,7 @@ Two kinds of `bench/` files are not tests:
 **GUI.**
 
 - The GUI uses PySide6 with the Fusion style. All colours come from the `LIGHT`/`DARK` token dicts in `gui/theme.py`, which builds the QSS and palette. Contrast targets are WCAG 4.5:1 for text and 3:1 for input borders.
-- Body text uses Malgun Gothic. Pretendard is used only for large titles: it is often installed with only SemiBold/ExtraBold, which made regular text render blurry.
+- The default font is Pretendard, bundled in `assets/fonts` (four weights) and registered at startup. Do not rely on a system-installed Pretendard: a PC with only heavy weights renders body text blurry. Malgun Gothic is the fallback.
 ## Repository rules
 
 - **Keep content specific to the user's video genre out of git.** That covers code, tests, docs, commit messages and benchmark cases. Such content means genre slang, style rules and example lines; keep everything neutral. It belongs only in the git-ignored `local/` folder: `local/config.yaml` and `local/bench_cases.txt`. Release zips must exclude `dist/Subtitle_Tool/local/`. Before committing, scan the diff for such words.

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -46,7 +47,7 @@ from PySide6.QtWidgets import (
 from core.config import ROOT as APP_ROOT, Config, DEFAULT_CONFIG_PATH
 from core.errors import OutputCollisionError
 from core.pipeline import predict_output_paths
-from core.setup_assets import list_missing, TRANSLATE_BEST_FILE, TRANSLATE_PLAMO_FILE, TRANSLATE_FILE, TRANSLATE_QUALITY_FILE
+from core.setup_assets import list_missing, TRANSLATE_BEST_FILE, TRANSLATE_PLAMO_FILE
 from core.worklog import LOG_FILENAME
 from gui.asset_worker import AssetDownloadWorker
 from gui.folder_worker import FolderCleanupWorker
@@ -55,6 +56,8 @@ from gui.progress_model import EtaEstimator, StageTracker, format_duration, form
 from gui.worker import PipelineWorker
 
 from gui.theme import (
+    add_card_shadow,
+    default_font,
     ACCENTS,
     ICONS,
     SCALES,
@@ -223,7 +226,7 @@ class MainWindow(QMainWindow):
         self._theme_mode = "light"
         set_preferences(
             accent=str(self._settings.value("accent", "copper")),
-            font=str(self._settings.value("font", "Malgun Gothic")),
+            font=str(self._settings.value("font", default_font())),
             scale=float(self._settings.value("scale", 1.0) or 1.0),
         )
         self._icon_buttons: list[tuple[QPushButton, str, str]] = []
@@ -260,15 +263,12 @@ class MainWindow(QMainWindow):
         intro.setSpacing(0)
         title = QLabel(APP_NAME)
         title.setObjectName("heroTitle")
-        description = QLabel("영상을 넣고 ‘자막 만들기 시작’만 누르면 끝! 인터넷 없이 내 컴퓨터에서 만들어요.")
+        description = QLabel("영상을 넣고 시작만 누르면 자막이 만들어져요. 인터넷 없이 내 컴퓨터에서.")
         description.setObjectName("heroDescription")
         intro.addWidget(title)
         intro.addWidget(description)
         hero_layout.addLayout(intro)
         hero_layout.addStretch()
-        badge = QLabel("무료 · 내 컴퓨터에서 실행")
-        badge.setObjectName("badge")
-        hero_layout.addWidget(badge)
         self.theme_btn = QPushButton("화면 설정")
         self.theme_btn.setObjectName("themeButton")
         self.theme_btn.setCursor(Qt.PointingHandCursor)
@@ -304,7 +304,7 @@ class MainWindow(QMainWindow):
         workspace.addWidget(settings_panel)
         workspace.addWidget(self._build_progress_section())
         workspace.setChildrenCollapsible(False)
-        workspace.setSizes([660, 580])
+        workspace.setSizes([590, 650])
         layout.addWidget(workspace, 1)
         self._load_config_options()
         self._update_file_count()
@@ -354,7 +354,7 @@ class MainWindow(QMainWindow):
             self.empty_state.setText(
                 f"<div style=\"font-family:'{icon_family()}'; font-size:34px; color:{t['accent_text']};\">{ICONS['video']}</div>"
                 "<div style='margin-top:8px; font-weight:700;'>여기에 영상을 끌어다 놓으세요</div>"
-                "<div style='margin-top:4px;'>폴더를 통째로 놓아도 돼요 · 아래 ‘영상 추가’ 버튼도 있어요</div>"
+                "<div style='margin-top:4px;'>폴더째 놓아도 돼요</div>"
             )
 
     def _open_appearance(self) -> None:
@@ -408,7 +408,7 @@ class MainWindow(QMainWindow):
         reset = QPushButton("처음 설정으로")
         reset.clicked.connect(lambda: (mode.setCurrentIndex(mode.findData("auto")),
                                        accent.setCurrentIndex(accent.findData("copper")),
-                                       font.setCurrentIndex(max(0, font.findData("Malgun Gothic"))),
+                                       font.setCurrentIndex(max(0, font.findData(default_font()))),
                                        size.setCurrentIndex(1)))
         close = QPushButton("닫기")
         close.setObjectName("primaryButton")
@@ -539,11 +539,35 @@ class MainWindow(QMainWindow):
 
     # ---------- UI 구성 ----------
 
-    def _build_file_section(self) -> QGroupBox:
-        self.file_box = QGroupBox("01  영상 넣기")
-        box = self.file_box
+    def _card(self, title: str, number: int | None = None, hint: str = "") -> tuple[QGroupBox, QVBoxLayout]:
+        """단계 카드. 그룹 제목은 화면 읽기 프로그램용으로 두고(화면에는 QSS로 숨김) 번호 동그라미 머리글을 직접 그린다."""
+        box = QGroupBox(f"{number:02d}  {title}" if number else title)
+        box.setObjectName("card")
+        add_card_shadow(box)
         v = QVBoxLayout(box)
-        v.setSpacing(10)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        if number:
+            badge = QLabel(str(number))
+            badge.setObjectName("stepBadge")
+            badge.setAlignment(Qt.AlignCenter)
+            head.addWidget(badge)
+        heading = QLabel(title)
+        heading.setObjectName("cardTitle" if number else "cardCaption")
+        head.addWidget(heading)
+        if hint:
+            note = QLabel(hint)
+            note.setObjectName("sectionHint")
+            head.addWidget(note)
+        head.addStretch(1)
+        v.addLayout(head)
+        return box, v
+
+    def _build_file_section(self) -> QGroupBox:
+        box, v = self._card("영상 넣기", 1)
+        self.file_box = box
 
         self.file_list = QListWidget()
         self.file_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -587,7 +611,9 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(add_folder_btn)
         btn_row.addStretch(1)
         v.addLayout(btn_row)
-        list_row = QHBoxLayout()
+        self.list_tools = QWidget()
+        list_row = QHBoxLayout(self.list_tools)
+        list_row.setContentsMargins(0, 0, 0, 0)
         list_row.setSpacing(2)
         list_row.addWidget(select_btn)
         list_row.addWidget(remove_btn)
@@ -598,7 +624,7 @@ class MainWindow(QMainWindow):
         self.review_btn.setToolTip("이미 만든 자막을 자동으로 다듬거나, 주석을 지우거나, 새로 만들거나, 지웁니다.")
         self._set_icon(self.review_btn, "edit", "accent_text")
         self.review_btn.clicked.connect(self._on_review_subtitles)
-        v.addLayout(list_row)
+        v.addWidget(self.list_tools)
         review_row = QHBoxLayout()
         review_row.addWidget(self.review_btn)
         review_row.addStretch(1)
@@ -606,11 +632,10 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_output_section(self) -> QGroupBox:
-        box = QGroupBox("02  저장할 곳")
-        v = QVBoxLayout(box)
+        box, v = self._card("저장할 곳", 2)
         h = QHBoxLayout()
         self.out_dir_edit = QLineEdit()
-        self.out_dir_edit.setPlaceholderText("영상을 넣으면 그 영상이 있는 폴더로 자동으로 정해져요")
+        self.out_dir_edit.setPlaceholderText("영상을 넣으면 자동으로 정해져요")
         self.out_dir_edit.textChanged.connect(lambda _: self._update_ready())
         browse_btn = QPushButton("바꾸기")
         browse_btn.setToolTip("자막을 저장할 폴더를 직접 고릅니다.")
@@ -624,22 +649,14 @@ class MainWindow(QMainWindow):
         h.addWidget(browse_btn)
         h.addWidget(open_btn)
         v.addLayout(h)
-        hint = QLabel("영상과 같은 폴더에 같은 이름으로 저장하면 동영상 플레이어가 자막을 자동으로 찾아요.")
+        hint = QLabel("영상과 같은 폴더에 두면 플레이어가 자막을 알아서 찾아요.")
         hint.setObjectName("sectionHint")
         hint.setWordWrap(True)
         v.addWidget(hint)
         return box
 
     def _build_options_section(self) -> QGroupBox:
-        box = QGroupBox("03  설정 · 그대로 둬도 돼요")
-        outer = QVBoxLayout(box)
-        tabs = QTabWidget()
-        outer.addWidget(tabs)
-
-        # --- 기본 옵션 탭 ---
-        basic = QWidget()
-        form = QVBoxLayout(basic)
-        form.setSpacing(12)
+        box, form = self._card("설정", 3, "그대로 둬도 돼요")
 
         # 주의: QHBoxLayout을 form.addLayout()으로 바로 끼우면, QSS로 키운 QComboBox의
         # 실제 렌더링 높이가 레이아웃이 계산한 행 높이보다 커져서 다음 행과 겹치는 문제가 있었다
@@ -664,27 +681,29 @@ class MainWindow(QMainWindow):
             self.target_lang_combo.addItem(name, code)
         self.target_lang_combo.setCurrentIndex(1)  # 한국어
 
-        src_label, dst_label = QLabel("영상 속 말:"), QLabel("자막 언어:")
-        dst_label.setMinimumWidth(src_label.sizeHint().width())
-        form.addWidget(_row(src_label, self.source_lang_combo))
-        form.addWidget(_row(dst_label, self.target_lang_combo))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(2, 1)
+        for row, (text, combo) in enumerate((("영상 속 말:", self.source_lang_combo), ("자막 언어:", self.target_lang_combo))):
+            combo.setMinimumWidth(200)
+            grid.addWidget(QLabel(text), row, 0)
+            grid.addWidget(combo, row, 1)
+        form.addLayout(grid)
 
         stt_hint = QLabel("음성 인식: Transcribe 2.0 (그래픽카드 + 메모리 사용)")
         stt_hint.setObjectName("muted")
         stt_hint.setWordWrap(True)
         stt_hint.setToolTip("Cohere Transcribe 2.0(2B). GPU 여유와 시스템 메모리를 함께 사용합니다.")
-        form.addWidget(stt_hint)
         self.reprocess_combo = QComboBox()
         self.reprocess_combo.addItem("이어하기 · 완료된 단계 재사용", "resume")
         self.reprocess_combo.addItem("번역만 다시 · 음성 인식 유지", "translate")
         self.reprocess_combo.addItem("음성 인식부터 다시", "all")
         model_config = Config.load(DEFAULT_CONFIG_PATH)
         self.translation_combo = QComboBox()
-        self.translation_combo.addItem("구어체 · Hy-MT2 30B (18GB, RAM 사용)", f"models/llm/{TRANSLATE_BEST_FILE}")
-        self.translation_combo.addItem("추천 · PLaMo 8B (5.3GB, 빠름)", f"models/llm/{TRANSLATE_PLAMO_FILE}")
-        self.translation_combo.addItem("표준 · 12B (6.6GB)", f"models/llm/{TRANSLATE_FILE}")
-        self.translation_combo.addItem("정밀 · 27B (16.5GB, 느림)", f"models/llm/{TRANSLATE_QUALITY_FILE}")
-        configured_model = model_config.get("llm.translate_model", f"models/llm/{TRANSLATE_FILE}")
+        self.translation_combo.addItem("추천 (빠름)", f"models/llm/{TRANSLATE_PLAMO_FILE}")
+        self.translation_combo.addItem("구어체 (느림)", f"models/llm/{TRANSLATE_BEST_FILE}")
+        configured_model = model_config.get("llm.translate_model", f"models/llm/{TRANSLATE_PLAMO_FILE}")
         model_index = self.translation_combo.findData(configured_model)
         if model_index < 0:
             self.translation_combo.addItem("사용자 지정 모델", configured_model)
@@ -693,15 +712,17 @@ class MainWindow(QMainWindow):
         for combo in (self.translation_combo, self.reprocess_combo):  # 좁은 창·큰 글자에서도 옆으로 넘치지 않게
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(14)
-        self.translation_combo.setToolTip("추천: 일본어 번역 전용 8B. GPU에 다 올라가 가장 빠르고 원문에 충실합니다(말투 고정·말투 지침은 적용 안 됨).\n구어체: 번역 전용 30B(MoE). 시스템 메모리 24GB 이상 권장, 더 구어체지만 PLaMo보다 약 9배 느립니다.\n정밀 27B는 메모리 32GB 이상 권장이며 CPU를 함께 써서 훨씬 느립니다.")
+        self.translation_combo.setToolTip("추천: PLaMo 8B(5.3GB). 그래픽카드에 다 올라가 가장 빠르고 원문에 충실해요(말투 지침은 적용 안 됨).\n구어체: Hy-MT2 30B(18GB). 시스템 메모리 24GB 이상, 더 구어체지만 약 9배 느려요.")
         self.translation_combo.setEnabled(model_config.get("llm.translate_backend", "translategemma") == "translategemma")
-        form.addWidget(_row(QLabel("번역 품질:"), self.translation_combo))
+        self.translation_combo.setMinimumWidth(200)
+        grid.addWidget(QLabel("번역 품질:"), 2, 0)
+        grid.addWidget(self.translation_combo, 2, 1)
         self.more_btn = QPushButton()
         self.more_btn.setObjectName("linkButton")
         self.more_btn.setCheckable(True)
         self.more_btn.setCursor(Qt.PointingHandCursor)
         self._set_icon(self.more_btn, "gear", "accent_text")
-        form.addWidget(self.more_btn)
+        form.addWidget(self.more_btn, 0, Qt.AlignLeft)
         self.advanced = QWidget()
         adv = QVBoxLayout(self.advanced)
         adv.setContentsMargins(0, 0, 0, 0)
@@ -713,6 +734,7 @@ class MainWindow(QMainWindow):
         model_hint.setObjectName("muted")
         self.translation_combo.currentIndexChanged.connect(lambda _: model_hint.setText(
             f"번역 모델: {Path(self.translation_combo.currentData()).name}\n미번역·음역은 완료와 구분해 표시합니다."))
+        adv.addWidget(stt_hint)
         adv.addWidget(model_hint)
 
         fmt_label = QLabel("자막 형식:")
@@ -734,25 +756,25 @@ class MainWindow(QMainWindow):
         adv.addWidget(self.emit_source_chk)
         adv.addWidget(self.bilingual_chk)
         adv.addWidget(_row(QLabel("처리 방식:"), self.reprocess_combo))
-        form.addStretch(1)
         for chk in (self.format_srt_chk, self.format_ass_chk, self.format_smi_chk, self.emit_source_chk, self.bilingual_chk):
             chk.toggled.connect(lambda _: self._update_more_text())
         self.more_btn.toggled.connect(self._toggle_advanced)
         show = str(self._settings.value("show_advanced", "false")).lower() == "true"
         self.more_btn.setChecked(show)
         self.advanced.setVisible(show)
-        tabs.addTab(basic, "기본")
 
-        # --- 용어집 탭 ---
-        glossary_tab = QWidget()
-        gv = QVBoxLayout(glossary_tab)
+        # --- 용어집 (자세한 설정 안) ---
+        adv.addWidget(QLabel("용어집"))
+        gv = adv
         glossary_hint = QLabel("사람 이름처럼 늘 똑같이 번역돼야 하는 말을 적어 두세요. (안 써도 돼요)\n왼쪽에 원래 말, 오른쪽에 원하는 번역을 적습니다.")
+        glossary_hint.setObjectName("muted")
         glossary_hint.setWordWrap(True)
         gv.addWidget(glossary_hint)
         self.glossary_table = QTableWidget(0, 2)
         self.glossary_table.setHorizontalHeaderLabels(["원어 표기", "번역 고정"])
         self.glossary_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.glossary_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.glossary_table.setMinimumHeight(150)
         gv.addWidget(self.glossary_table)
         g_btn_row = QHBoxLayout()
         g_add_btn = QPushButton("줄 추가")
@@ -763,7 +785,6 @@ class MainWindow(QMainWindow):
         g_btn_row.addWidget(g_del_btn)
         g_btn_row.addStretch(1)
         gv.addLayout(g_btn_row)
-        tabs.addTab(glossary_tab, "용어집")
 
         return box
 
@@ -835,8 +856,7 @@ class MainWindow(QMainWindow):
             self.status_label.setText("저장 폴더가 아직 없어요. ‘바꾸기’로 골라 주세요.")
 
     def _build_progress_section(self) -> QGroupBox:
-        box = QGroupBox("진행 상황")
-        v = QVBoxLayout(box)
+        box, v = self._card("진행 상황")
         self.count_label = QLabel("")
         self.count_label.setObjectName("counts")
         self.count_label.setVisible(False)
@@ -862,9 +882,9 @@ class MainWindow(QMainWindow):
         self.log_view.setReadOnly(True)
         self.log_view.setPlaceholderText(
             "이렇게 쓰면 돼요\n\n"
-            "1. 왼쪽 위 칸에 영상을 끌어다 놓거나 ‘영상 추가’를 누르세요.\n"
-            "2. 저장할 곳은 자동으로 정해져요. 바꾸고 싶으면 ‘바꾸기’를 누르세요.\n"
-            "3. 아래 ‘자막 만들기 시작’을 누르면 끝!\n\n"
+            "①  왼쪽 칸에 영상을 끌어다 놓거나 ‘영상 추가’를 누르세요.\n\n"
+            "②  저장할 곳은 자동으로 정해져요.\n\n"
+            "③  ‘자막 만들기 시작’을 누르면 끝!\n\n"
             "처음 한 번은 필요한 파일을 내려받느라 시간이 걸려요.\n"
             "진행 기록은 여기에, 만든 자막 목록은 ‘결과’ 탭에 나와요."
         )
@@ -1035,6 +1055,7 @@ class MainWindow(QMainWindow):
         self.file_box.setTitle(f"01  영상 넣기 · {count}개" if count else "01  영상 넣기")
         self.empty_state.setVisible(count == 0)
         self.file_list.setVisible(count > 0)
+        self.list_tools.setVisible(count > 0)  # 목록이 비면 목록 도구는 숨겨 처음 화면을 단순하게
         self._update_ready()
 
     def _on_remove_selected(self) -> None:
@@ -1211,9 +1232,6 @@ class MainWindow(QMainWindow):
         config.set("target_language", self.target_lang_combo.currentData())
         if config.get("llm.translate_backend", "translategemma") == "translategemma":
             config.set("llm.translate_model", self.translation_combo.currentData())
-            if Path(self.translation_combo.currentData()).name == TRANSLATE_QUALITY_FILE:
-                config.set("llm.translate_parallel", 1)
-                config.set("llm.translate_extra_args", [*config.get("llm.translate_extra_args", ["--no-jinja"]), "-np", "1"])
         config.set("pipeline.reprocess", self.reprocess_combo.currentData())
         config.set("subtitle.formats", self._selected_formats())
         config.set("subtitle.emit_source", self.emit_source_chk.isChecked())

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import tempfile
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,33 @@ def _wav_duration(path: Path) -> float:
         frames = wf.getnframes()
         rate = wf.getframerate() or 1
         return frames / float(rate)
+
+
+# 긴 오디오를 통째로 넣으면 processor가 모든 조각을 한 배치로 돌려 VRAM이 넘친다
+# (2026-12-25 실측: 여러 편 연속 처리 중 20GiB 할당 시도로 OOM). 이 길이마다 잘라 따로 인식한다.
+SLICE_SECONDS = 900
+
+
+def _cut_points(samples, rate: int, slice_s: float = SLICE_SECONDS, search_s: float = 10.0, frame_s: float = 0.2) -> list[int]:
+    """slice_s 간격 근처(±search_s)에서 가장 조용한 지점을 골라 자를 위치(샘플 번호)를 돌려준다. 처음 0, 끝 len."""
+    import numpy as np
+
+    n = len(samples)
+    step, win, frame = int(slice_s * rate), int(search_s * rate), max(1, int(frame_s * rate))
+    cuts = [0]
+    target = step
+    while n - target > step // 2:  # 남은 꼬리가 짧으면 앞 조각에 붙인다
+        lo, hi = max(cuts[-1] + frame, target - win), min(n, target + win)
+        k = (hi - lo) // frame
+        if k > 0:
+            seg = np.asarray(samples[lo:lo + k * frame], dtype=np.float32).reshape(k, frame)
+            cut = lo + int((seg ** 2).mean(axis=1).argmin()) * frame + frame // 2
+        else:
+            cut = target
+        cuts.append(cut)
+        target = cut + step
+    cuts.append(n)
+    return cuts
 
 
 def _max_memory(gpu_memory: str, cpu_memory: str, device: str) -> dict:
@@ -93,6 +121,42 @@ class STTEngine:
     ) -> TranscriptionResult:
         wav_path = Path(wav_path)
         duration = _wav_duration(wav_path)
+        if duration <= SLICE_SECONDS * 1.5:
+            res = self._transcribe_file(wav_path, language, transcript_mode, duration)
+            self._free_cuda()  # 여러 편 연속 처리 시 캐시가 쌓여 다음 편이 OOM 나지 않게
+            return res
+
+        import numpy as np
+
+        with wave.open(str(wav_path), "rb") as wf:
+            params = wf.getparams()
+            raw = wf.readframes(params.nframes)
+        rate, width = params.framerate, params.sampwidth * params.nchannels
+        if params.sampwidth == 2 and params.nchannels == 1:
+            samples = np.frombuffer(raw, dtype=np.int16)
+        else:  # 예상 밖 형식: 조용한 곳 찾기 없이 일정 간격으로 자른다
+            samples = np.zeros(len(raw) // width, dtype=np.int8)
+        cuts = _cut_points(samples, rate)
+        words: list[Word] = []
+        with tempfile.TemporaryDirectory(prefix="sori_stt_") as tmp:
+            for i, (a, b) in enumerate(zip(cuts, cuts[1:])):
+                part = Path(tmp) / f"part{i:03d}.wav"
+                with wave.open(str(part), "wb") as out:
+                    out.setparams(params)
+                    out.writeframes(raw[a * width:b * width])
+                res = self._transcribe_file(part, language, transcript_mode, (b - a) / rate)
+                offset = a / rate
+                words.extend(Word(w.start + offset, w.end + offset, w.text, w.prob) for w in res.words)
+                self._free_cuda()
+        logger.info("긴 오디오를 %d조각으로 나눠 인식했습니다 (%.1f분)", len(cuts) - 1, duration / 60)
+        return TranscriptionResult(
+            words=words,
+            language=language or "ja",
+            language_probability=1.0 if language else 0.0,
+            duration=duration,
+        )
+
+    def _transcribe_file(self, wav_path: Path, language: Optional[str], transcript_mode: str, duration: float) -> TranscriptionResult:
         lang = language or None
 
         inputs = self.processor.apply_transcription_request(
@@ -162,6 +226,9 @@ class STTEngine:
         """인식 후 VRAM/RAM을 비워 번역 모델이 GPU를 쓸 수 있게 한다."""
         self.model = None
         self.processor = None
+        self._free_cuda()
+
+    def _free_cuda(self) -> None:
         gc.collect()
         try:
             if self._torch.cuda.is_available():

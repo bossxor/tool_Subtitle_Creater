@@ -28,14 +28,14 @@ Windows 실행 파일: [최신 릴리즈 다운로드](https://github.com/bossxo
 
 ```
 영상 ─ ffmpeg(오디오 추출) ─ Cohere Transcribe 2.0 (GPU+RAM) ─ 문장 단위로 재분할
-     ─ TranslateGemma 12B (llama.cpp CUDA)로 줄 단위 번역 ─ 검증/재시도 ─ srt(+ass/smi) 저장
+     ─ PLaMo 3 Translate 8B (llama.cpp CUDA)로 줄 단위 번역 ─ 검증/재시도 ─ srt(+ass/smi) 저장
 ```
 
 - **음성 인식**: [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (2B). GPU 여유와 시스템 RAM을 함께 쓰고, 인식이 끝나면 메모리를 비워 번역이 GPU를 쓰게 합니다.
 - **번역(기본)**: 일본어 번역 전용 [PLaMo 3 Translate 8B](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF) (Q4_K_M, 5.3GB). GPU에 다 올라가서 매우 빠르고 원문에 충실합니다. 실제 대사 144줄 비교에서 Hy-MT2보다 약 9배 빨랐습니다(라이선스는 모델 카드 확인).
 - **말투 다듬기(자동)**: 번역 직후, 반말 대사가 존댓말·문어체로 나온 줄만 아래 Hy-MT2로 다시 번역합니다(대개 전체의 5% 안팎). 끄려면 `config.yaml`의 `llm.polish_stiff: false`.
-- **번역(구어체)**: 번역 전용 MoE 모델 [Hy-MT2 30B-A3B](https://huggingface.co/tencent/Hy-MT2-30B-A3B-GGUF) (Q4_K_M, 18GB). 전문가 가중치를 시스템 메모리에 두고 GPU는 나머지만 써서, 8GB GPU에서도 12B급 속도로 돕니다(RAM 24GB 이상 권장). 같은 52줄 비교에서 TranslateGemma 12B보다 뜻·말투 오류가 적었습니다. `번역 품질`에서 바꿀 수 있습니다(12B/27B 포함).
-- **번역(대안)**: 번역 전용 모델 [TranslateGemma 12B](https://huggingface.co/mradermacher/translategemma-12b-it-GGUF) (IQ4_XS, 6.6GB)를 기본으로 사용합니다. 기본 설정의 **번역 품질 → 정밀**에서 [TranslateGemma 27B](https://huggingface.co/mradermacher/translategemma-27b-it-GGUF) (Q4_K_M, 16.5GB)를 선택할 수 있습니다. [llama.cpp](https://github.com/ggml-org/llama.cpp)로 실행하며, 범용 모델(Qwen3-8B)은 smi 변환의 AI 검수에 씁니다. 구어·슬랭 톤을 우선하고 주석·해설은 넣지 않습니다.
+- **번역(구어체)**: 번역 전용 MoE 모델 [Hy-MT2 30B-A3B](https://huggingface.co/tencent/Hy-MT2-30B-A3B-GGUF) (Q4_K_M, 18GB). 전문가 가중치를 시스템 메모리에 두고 GPU는 나머지만 써서, 8GB GPU에서도 12B급 속도로 돕니다(RAM 24GB 이상 권장). 같은 52줄 비교에서 TranslateGemma 12B보다 뜻·말투 오류가 적었습니다. `번역 품질`의 `구어체`로 고릅니다.
+- **기타**: 범용 모델 [Qwen3.5-9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF)는 smi 변환의 AI 검수에만 씁니다. TranslateGemma는 `config.yaml`의 `llm.translate_model`로 지정하면 계속 쓸 수 있습니다.
 - **타임스탬프는 코드가 관리**하고 LLM에는 텍스트만 전달해서 싱크가 어긋나지 않게 했습니다.
 - 번역 결과를 검증하고 문제가 있는 줄은 다시 번역합니다. 끝내 처리하지 못한 줄은 원문을 유지하고 작업 로그에 남깁니다.
 - 번역은 가까운 앞뒤 일본어 대사를 참고하고 현재 줄만 출력합니다. 기존 말투 힌트와 문맥을 함께 사용하며, 재시도에서는 문맥을 빼 잘못된 결과의 반복을 줄입니다. 영어 안내문·빈 결과·알려진 번역 거절문을 성공 처리하지 않습니다. 일반 문장의 무조건적인 가나 음역은 하지 않습니다.
@@ -48,7 +48,7 @@ Windows 실행 파일: [최신 릴리즈 다운로드](https://github.com/bossxo
 | 단계 | 결과 |
 |---|---|
 | 음성 인식 (Transcribe 2.0) | 환경(GPU/RAM 분할)에 따라 달라짐. 작업 로그에 길이·단어 수를 남김 |
-| 번역 (TranslateGemma 12B IQ4_XS, 4개 병렬) | 40줄에 약 20~24초 (1시간 영상 약 7분 예상) |
+| 번역 (PLaMo 3 Translate 8B) | 실제 대사 144줄 비교에서 Hy-MT2 30B보다 약 9배 빠름 |
 
 > 테스트에는 일본어 낭독 샘플과 대사를 사용했습니다. 음성 인식 수치는 CC0 낭독 샘플로 잰 값입니다. 배경음악·겹치는 대사가 있는 실제 드라마에서는 달라질 수 있습니다.
 >
@@ -60,8 +60,8 @@ Windows 실행 파일: [최신 릴리즈 다운로드](https://github.com/bossxo
 - NVIDIA GPU (VRAM 8GB 이상 권장) + 최신 드라이버
 - **ffmpeg**가 PATH에 있어야 합니다 (`winget install Gyan.FFmpeg`)
 - Python 3.11 (소스로 실행/빌드할 때)
-- 첫 실행 때 필요한 모델·런타임을 자동으로 내려받습니다 (기본 설정: Transcribe 2.0 + 번역 모델 6.6GB + llama.cpp). smi를 AI로 검수하며 변환할 때만 Qwen3-8B(4.7GB)를 추가로 받습니다.
-- 번역 모델은 Gemma 이용 약관(license: gemma)의 적용을 받습니다.
+- 첫 실행 때 필요한 모델·런타임을 자동으로 내려받습니다 (기본 설정: Transcribe 2.0 + PLaMo 번역 모델 5.3GB + llama.cpp). smi를 AI로 검수하며 변환할 때만 Qwen3.5-9B(5.7GB)를 추가로 받습니다.
+- 번역 모델의 라이선스는 각 모델 카드를 확인하세요(PLaMo community license 등).
 
 ## 실행 방법
 
@@ -131,8 +131,7 @@ DESIGN.md      설계서 (실측 결과, 트러블슈팅 기록 포함)
 
 ## 품질을 우선할 때
 
-- **번역 품질 → 정밀**: 27B 모델을 사용합니다. 첫 선택 시 16.5GB를 받으며 시스템 메모리 32GB 이상을 권장합니다. 8GB GPU에서는 CPU를 함께 쓰므로 느립니다. 고정 대사 32줄 CPU 비교에서는 약 366초로, 표준 12B의 115초보다 약 3배 오래 걸렸습니다. 실제 속도는 GPU 여유와 문맥 길이에 따라 달라집니다.
-- 이 비교에서 관용구, 청유형, 일부 존대 표현은 개선됐지만 `ますます困る`를 짜증으로 과장하는 오류도 생겼습니다. 정밀 모드도 의미·말투를 보장하지 않습니다. 비교 근거와 남은 한계는 [품질 측정 기록](docs/superpowers/plans/2026-11-08-quality-measurements.md)을 참고하세요.
+- **번역 품질 → 구어체**: Hy-MT2 30B를 사용합니다. 첫 선택 시 18GB를 받고 시스템 메모리 24GB 이상을 권장합니다. 기본(PLaMo)보다 약 9배 느립니다.
 - **용어집**에 등장인물 이름의 일본어→번역 표기를 넣으면 번역에 고정으로 반영합니다.
 - 기존 영상은 **번역만 다시** 또는 **음성 인식부터 다시**를 선택할 수 있습니다. 기존 자막 검사에서는 변경할 줄만 비교·적용하고 원본 백업을 남깁니다.
 
