@@ -102,6 +102,8 @@ def main() -> None:
         # transformers가 실행 중에 불러서 PyInstaller가 못 찾는 음성 인식 의존성
         "--collect-all", "soundfile",
         "--collect-all", "soxr",
+        "--collect-all", "kernels",  # transformers가 지연 로드: 데이터(json) 없으면 exe에서 STT 로드가 실패한다
+        "--copy-metadata", "kernels",
         "--hidden-import", "torchaudio",
     ]
     if icon.is_file():
