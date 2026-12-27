@@ -672,14 +672,13 @@ class MainWindow(QMainWindow):
             return w
 
         self.source_lang_combo = QComboBox()
+        self.source_lang_combo.addItem("자동 감지", "auto")
+        self.source_lang_combo.setToolTip("영상별로 일본어·한국어·영어를 판별합니다. 짧은 영상이나 다중 음성은 직접 선택하세요.")
         for name, code in LANGUAGES:
             self.source_lang_combo.addItem(name, code)
-        self.source_lang_combo.setCurrentIndex(0)  # 일본어
-
         self.target_lang_combo = QComboBox()
-        for name, code in LANGUAGES:
-            self.target_lang_combo.addItem(name, code)
-        self.target_lang_combo.setCurrentIndex(1)  # 한국어
+        self.target_lang_combo.addItem("한국어 (고정)", "ko")
+        self.target_lang_combo.setEnabled(False)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
@@ -691,7 +690,7 @@ class MainWindow(QMainWindow):
             grid.addWidget(combo, row, 1)
         form.addLayout(grid)
 
-        stt_hint = QLabel("음성 인식: Transcribe 2.0 (그래픽카드 + 메모리 사용)")
+        stt_hint = QLabel("음성 인식: 영상별로 일본어·한국어·영어를 자동 감지합니다. 한국어 음성은 그대로 자막으로 만듭니다.")
         stt_hint.setObjectName("muted")
         stt_hint.setWordWrap(True)
         stt_hint.setToolTip("Cohere Transcribe 2.0(2B). GPU 여유와 시스템 메모리를 함께 사용합니다.")
@@ -1229,7 +1228,7 @@ class MainWindow(QMainWindow):
     def _build_config(self) -> Config:
         config = Config.load(DEFAULT_CONFIG_PATH)
         config.set("source_language", self.source_lang_combo.currentData())
-        config.set("target_language", self.target_lang_combo.currentData())
+        config.set("target_language", "ko")
         if config.get("llm.translate_backend", "translategemma") == "translategemma":
             config.set("llm.translate_model", self.translation_combo.currentData())
         config.set("pipeline.reprocess", self.reprocess_combo.currentData())

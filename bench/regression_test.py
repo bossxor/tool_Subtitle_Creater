@@ -41,6 +41,30 @@ class CacheTests(unittest.TestCase):
         self.config.set("paths.cache_dir", str(self.root / "cache"))
         self.cues = [Cue(0, 0, 2, "Hello")]
 
+    def test_auto_language_cache_and_korean_passthrough(self):
+        from core.pipeline import run_batch, predict_output_paths
+        from core.stt import TranscriptionResult, Word, transcript_language
+        for text, expected in [("今から行くよ", "ja"), ("우리 집에 가자", "ko"), ("See you", "en"), ("123", "und")]:
+            self.assertEqual(transcript_language([Word(0, 1, text)]), expected)
+        self.config.set("subtitle.emit_source", True)
+        self.config.set("subtitle.formats", ["srt"])
+        self.config.set("source_language", "auto")
+        predicted = predict_output_paths([self.video], self.root, self.config)[self.video]
+        self.assertEqual({p.name for p in predicted}, {"video.ko.srt", "video.ja.srt", "video.en.srt"})
+        self.config.set("target_language", "en")
+        with patch("core.pipeline.extract_audio"), patch("core.pipeline.STTEngine") as engine, \
+             patch("core.pipeline._start_server_with_fallback") as start:
+            engine.return_value.transcribe.return_value = TranscriptionResult(
+                [Word(0, .5, "집에"), Word(.5, 1, "가자")], "ko", 0, 1)
+            for _ in range(2):
+                out = run_batch([self.video], self.root, self.config)
+                self.assertEqual(out[self.video], [self.root / "video.ko.srt"])
+                self.assertIn("집에 가자", out[self.video][0].read_text(encoding="utf-8-sig"))
+            start.assert_not_called()
+            engine.return_value.transcribe.assert_called_once()
+            self.assertIsNone(engine.return_value.transcribe.call_args.kwargs["language"])
+        self.assertEqual(self.config.get("source_language"), "auto")
+
     def test_replaced_video_does_not_reuse_audio(self):
         before = cache_dir_for(self.video, self.config)
         self.video.write_bytes(b"replacement video")
@@ -179,6 +203,17 @@ class GuiTests(unittest.TestCase):
         loop = QEventLoop()
         QTimer.singleShot(milliseconds, loop.quit)
         loop.exec()
+
+    def test_auto_source_and_fixed_korean(self):
+        self.assertEqual(self.window.source_lang_combo.currentData(), "auto")
+        self.assertEqual(self.window.target_lang_combo.count(), 1)
+        self.assertFalse(self.window.target_lang_combo.isEnabled())
+        for code in ["ja", "ko", "en", "auto"]:
+            combo = self.window.source_lang_combo
+            combo.setCurrentIndex(combo.findData(code))
+            config = self.window._build_config()
+            self.assertEqual(config.get("source_language"), code)
+            self.assertEqual(config.get("target_language"), "ko")
 
     def test_setup_order_follows_pipeline(self):
         self.assertTrue(self.window.file_box.title().startswith("01"))

@@ -38,6 +38,7 @@ class QualityTests(unittest.TestCase):
     def setUp(self):
         self.config = Config.load()
         self.config.set("llm.translate_model", "models/llm/translategemma-12b-it.IQ4_XS.gguf")
+        self.config.set("source_language", "ja")
         self.config.set("llm.translate_parallel", 1)
 
     def test_repeat_compression_preserves_meaning_and_identifiers(self):

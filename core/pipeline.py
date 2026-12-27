@@ -130,7 +130,9 @@ def predict_output_paths(videos: list[str | Path], out_dir: str | Path, config) 
         stem = v.stem
         paths = [out_dir / f"{stem}.{target_lang}.{ext}" for ext in formats]
         if emit_source and source_lang != target_lang:
-            paths += [out_dir / f"{stem}.{source_lang}.{ext}" for ext in formats]
+            # Before ASR the overwrite dialog must cover either possible original file.
+            languages = ("ja", "en") if source_lang == "auto" else (source_lang,)
+            paths += [out_dir / f"{stem}.{lang}.{ext}" for lang in languages for ext in formats]
         for path in paths:
             owner = owners.setdefault(path, v)
             if owner != v:
@@ -222,7 +224,7 @@ def stage_stt(
                     dtype=dtype,
                 )
             _report(progress_cb, f"[음성 인식 {i}/{len(videos)}] {v.name}")
-            res = engine.transcribe(wav_paths[v], language=source_lang, transcript_mode=transcript_mode)
+            res = engine.transcribe(wav_paths[v], language=None if source_lang == "auto" else source_lang, transcript_mode=transcript_mode)
             _write_json(cache_file, words_to_json(res))
             results[v] = res
             if worklog:
@@ -253,7 +255,7 @@ def stage_segment(
         _check_cancel(cancel_check)
         cd = cache_dir_for(v, config)
         # STT 결과가 바뀌면 단어 타임스탬프가 달라지므로 세그먼트도 다시 만들어야 한다
-        key = _fingerprint({"version": 4, "words": words_to_json(stt_results[v]),
+        key = _fingerprint({"version": 5, "words": words_to_json(stt_results[v]),
                             "segmenter": config.get("segmenter", {})})
         cache_file = cd / f"cues_source.transcribe2.{key}.json"
         if cache_file.exists():
@@ -611,6 +613,8 @@ def run_batch(
     다음 안전 지점(영상 단위, 번역은 배치 단위)에서 PipelineCancelled를 던진다.
     """
     videos = [Path(v) for v in videos]
+    config = config.copy()
+    config.set("target_language", "ko")
     predict_output_paths(videos, out_dir, config)  # Reject collisions before work or file writes.
     reports = reports if reports is not None else {}
     tracker = ProgressTracker(total_videos=len(videos), on_fraction=progress_fraction_cb)
@@ -630,12 +634,35 @@ def run_batch(
     try:
         wav_paths = stage_audio(videos, config, progress_cb, cancel_check, tracker)
         stt_results = stage_stt(videos, wav_paths, config, progress_cb, cancel_check, tracker, worklog)
-        cues_map = stage_segment(videos, stt_results, config, progress_cb, cancel_check, tracker, worklog)
-        translations = stage_translate(
-            videos, cues_map, config, glossary, progress_cb, cancel_check, tracker, worklog, reports
-        )
-        _check_cancel(cancel_check)
-        outputs = stage_write(videos, cues_map, translations, out_dir, config, progress_cb, tracker, worklog, cancel_check, reports, glossary)
+        groups = {}
+        source = config.get("source_language", "ja")
+        for video in videos:
+            language = source
+            if source == "auto":
+                language = stt_results[video].language
+                label = {"ko": "한국어", "ja": "일본어", "en": "영어"}.get(language)
+                if not label:
+                    if stt_results[video].words:
+                        raise ValueError(f"{video.name}: 원어를 판별하지 못했습니다. 영상 속 말을 직접 선택해 주세요.")
+                    language, label = "ko", "음성 없음"
+                _report(progress_cb, f"[원어 자동 감지] {video.name} · {label}")
+                if worklog:
+                    worklog.event("원어 자동 감지", video.name, "완료", label)
+            groups.setdefault(language, []).append(video)
+
+        outputs = {}
+        for language, group in groups.items():
+            _check_cancel(cancel_check)
+            resolved = config.copy()
+            resolved.set("source_language", language)
+            cues_map = stage_segment(group, stt_results, resolved, progress_cb, cancel_check, tracker, worklog)
+            translations = stage_translate(
+                group, cues_map, resolved, glossary, progress_cb, cancel_check, tracker, worklog, reports
+            )
+            _check_cancel(cancel_check)
+            outputs.update(stage_write(group, cues_map, translations, out_dir, resolved, progress_cb, tracker,
+                                       worklog, cancel_check, reports, glossary))
+        outputs = {v: outputs[v] for v in videos}
     except PipelineCancelled:
         if worklog:
             worklog.note("사용자가 취소함. 이미 끝난 단계는 캐시에 남아 있어 이어서 할 수 있음")

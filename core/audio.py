@@ -25,7 +25,9 @@ def _audio_stream(video_path: Path, language: str) -> int:
         aliases = {"ja": {"ja", "jpn"}, "ko": {"ko", "kor"}, "en": {"en", "eng"}}
         preferred = aliases.get(language.lower(), {language.lower()})
         matching = [s for s in streams if s.get("tags", {}).get("language", "").lower() in preferred]
-        if not matching:
+        if language == "auto":
+            matching = streams
+        elif not matching:
             logger.warning("%s 음성 트랙 표시가 없음: 기본 트랙 사용 (%s)", language, video_path.name)
         candidates = matching or streams
         # Commentary should not win merely because it is marked default.

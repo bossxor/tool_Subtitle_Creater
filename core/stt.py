@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import re
 import tempfile
 import wave
 from dataclasses import dataclass
@@ -75,6 +76,21 @@ def _max_memory(gpu_memory: str, cpu_memory: str, device: str) -> dict:
     return mem
 
 
+def transcript_language(words: list[Word]) -> str:
+    """Auto ASR emits text without a language label. Choose the dominant supported script."""
+    text = "".join(w.text for w in words)
+    counts = {
+        "ja": len(re.findall(r"[ぁ-ヿ一-鿿ｦ-ﾟ]", text)),
+        "ko": len(re.findall(r"[가-힣ㄱ-ㅎㅏ-ㅣ]", text)),
+        "en": len(re.findall(r"[A-Za-z]", text)),
+    }
+    # English words tend to have more letters per syllable than kana or Hangul.
+    counts["en"] /= 3
+    if not any(counts.values()):
+        return "und"
+    return max(counts, key=counts.get)
+
+
 class STTEngine:
     """모델을 한 번 로드해 여러 영상을 순서대로 처리하기 위한 클래스."""
 
@@ -119,6 +135,8 @@ class STTEngine:
         language: Optional[str] = None,
         transcript_mode: str = "verbatim",
     ) -> TranscriptionResult:
+        if language == "auto":
+            language = None
         wav_path = Path(wav_path)
         duration = _wav_duration(wav_path)
         if duration <= SLICE_SECONDS * 1.5:
@@ -151,7 +169,7 @@ class STTEngine:
         logger.info("긴 오디오를 %d조각으로 나눠 인식했습니다 (%.1f분)", len(cuts) - 1, duration / 60)
         return TranscriptionResult(
             words=words,
-            language=language or "ja",
+            language=language or transcript_language(words),
             language_probability=1.0 if language else 0.0,
             duration=duration,
         )
@@ -189,7 +207,7 @@ class STTEngine:
             transcripts,
             outputs.alignment_logits,
             inputs["attention_mask"],
-            language=lang or "ja",
+            language=lang,
             audio_chunk_index=inputs.get("audio_chunk_index"),
         )
         # 단일 입력이면 dict, 배치면 list
@@ -217,7 +235,7 @@ class STTEngine:
 
         return TranscriptionResult(
             words=words,
-            language=lang or "ja",
+            language=lang or transcript_language(words),
             language_probability=1.0 if lang else 0.0,
             duration=duration,
         )

@@ -29,13 +29,14 @@ def build_cues(words: list[Word], config) -> list[Cue]:
     pause_gap = config.get("segmenter.pause_split_gap", 0.6)
     max_words = config.get("segmenter.max_words_per_cue", 40)
 
+    separator = " " if config.get("source_language") in ("ko", "en") else ""
     raw_cues: list[Cue] = []
     buf: list[Word] = []
 
     def flush() -> None:
         if not buf:
             return
-        text = "".join(w.text for w in buf).strip()
+        text = separator.join(w.text for w in buf).strip()
         if text:
             raw_cues.append(Cue(id=len(raw_cues), start=buf[0].start, end=buf[-1].end, text=text))
         buf.clear()
@@ -56,7 +57,7 @@ def build_cues(words: list[Word], config) -> list[Cue]:
     flush()
 
     cues = _filter_hallucinations(raw_cues, config)
-    cues = _merge_tiny_fragments(cues, min_dur, pause_gap, max_dur)
+    cues = _merge_tiny_fragments(cues, min_dur, pause_gap, max_dur, separator)
 
     for i, c in enumerate(cues):
         c.id = i
@@ -74,7 +75,7 @@ def _filter_hallucinations(cues: list[Cue], config) -> list[Cue]:
     return out
 
 
-def _merge_tiny_fragments(cues: list[Cue], min_dur: float, pause_gap: float, max_dur: float) -> list[Cue]:
+def _merge_tiny_fragments(cues: list[Cue], min_dur: float, pause_gap: float, max_dur: float, separator: str = "") -> list[Cue]:
     """너무 짧은(<0.3s) 잔여 조각을 다음 cue에 붙인다. 정상적인 짧은 감탄사(예: min_dur 근처)는 그대로 둔다."""
     if not cues:
         return cues
@@ -84,7 +85,7 @@ def _merge_tiny_fragments(cues: list[Cue], min_dur: float, pause_gap: float, max
     for c in cues:
         if carry is not None:
             if c.start - carry.end < pause_gap and c.end - carry.start <= max_dur:
-                c = Cue(id=c.id, start=carry.start, end=c.end, text=carry.text + c.text)
+                c = Cue(id=c.id, start=carry.start, end=c.end, text=carry.text + separator + c.text)
             else:
                 merged.append(carry)
             carry = None

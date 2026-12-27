@@ -1,7 +1,7 @@
 # Subtitle_Tool 기본 설정
 # CLI 인자로 덮어쓸 수 있다.
 
-source_language: ja
+source_language: auto  # 영상별 자동 감지. 직접 선택하려면 ja, ko, en
 target_language: ko
 
 stt:
