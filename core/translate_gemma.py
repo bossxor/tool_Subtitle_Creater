@@ -81,7 +81,7 @@ def polish_model_path(config) -> Path | None:
 
 
 def polish_stiff_lines(cues: list[Cue], ko_map: dict[int, str], report: TranslateReport, server, config,
-                       cancel_check=None) -> int:
+                       cancel_check=None, *, glossary=None) -> int:
     """딱딱한 줄만 Hy-MT2로 다시 번역해 ko_map을 고친다. 새 결과도 딱딱하거나 검증에 걸리면 기존 번역을 둔다. 바뀐 줄 수를 돌려준다."""
     ids = stiff_ids(cues, ko_map, report)
     if not ids:
@@ -91,7 +91,7 @@ def polish_stiff_lines(cues: list[Cue], ko_map: dict[int, str], report: Translat
     polish.set("llm.translate_register", "casual")
     wanted = set(ids)
     out, partial = translate_cues_gemma([c for c in cues if c.id in wanted], server, polish,
-                                        cancel_check=cancel_check, context_cues=cues)
+                                        cancel_check=cancel_check, context_cues=cues, glossary=glossary)
     changed = 0
     for cid, text in out.items():
         if cid in partial.failed_ids or cid in partial.transliterated_ids or is_stiff(next(c.text for c in cues if c.id == cid), text, plain=True):

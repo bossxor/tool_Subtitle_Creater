@@ -149,7 +149,8 @@ def _parse(path: Path) -> SubtitleEntry:
     if path.suffix.lower() == ".srt":
         for match in _SRT.finditer(raw):
             text = match["text"].rstrip("\r\n")
-            add(_seconds(match["start"]), _seconds(match["end"]), match.start("text"), match.start("text") + len(text), text)
+            add(_seconds(match["start"]), _seconds(match["end"]), match.start("text"), match.start("text") + len(text),
+                text.replace("\r\n", "\n"))
             if re.search(r"<[^>]+>|\{[^}]+\}", text):
                 entry.editable = False
     elif path.suffix.lower() == ".ass":

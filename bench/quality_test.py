@@ -183,21 +183,60 @@ class QualityTests(unittest.TestCase):
         words = [Word(0, 1, "待って！"), Word(2, 3, "待って！")]
         self.assertEqual(len(build_cues(words, self.config)), 2)
 
-    def test_cached_failure_report_survives_reuse(self):
+    def test_japanese_acronyms(self):
+        for src, out, short in [("防犯カメラに映ったやつ", "CCTV에 찍힌 녀석", "CCTV"),
+                                ("テレビとかの脚本を書いてます", "TV 같은 곳의 대본을 쓰고 있어요", "TV")]:
+            self.assertIsNone(translation_issue(out, src, "ko"))
+            self.assertTrue(translation_issue(short, src, "ko"))
+            self.assertTrue(translation_issue(out, "帰ろう", "ko"))
+        self.assertTrue(translation_issue("Watch TV", "テレビを見て", "ko"))
+
+    def test_cached_failure_only_retries_missing_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             video = Path(tmp) / "video.mp4"
             video.write_bytes(b"v")
             self.config.set("paths.cache_dir", str(Path(tmp) / "cache"))
-            cues = [Cue(0, 0, 1, "帰ろう")]
+            self.config.set("llm.polish_stiff", False)
+            cues = [Cue(0, 0, 1, "帰ろう"), Cue(1, 1, 2, "テレビとかの脚本を書いてます")]
             cache = _translation_cache_file(video, cues, self.config, None)
-            _write_json(cache, {"version": 2, "translations": {"0": "帰ろう"},
-                               "report": {"total": 1, "failed_ids": [0], "transliterated_ids": [], "issues": {"0": "실패"}}})
+            _write_json(cache, {"version": 2, "translations": {"0": "돌아가자", "1": cues[1].text},
+                               "report": {"total": 2, "failed_ids": [1], "transliterated_ids": [], "issues": {"1": "실패"}}})
             reports = {}
             with patch("core.pipeline._start_server_with_fallback") as start:
+                server = start.return_value
+                server.complete.return_value = "TV 대본을 써요"
                 out = stage_translate([video], {video: cues}, self.config, reports=reports)
-            start.assert_not_called()
-            self.assertEqual(out[video][0], "帰ろう")
-            self.assertEqual(reports[video].status, "일부 미번역")
+                self.assertEqual(out[video], {0: "돌아가자", 1: "TV 대본을 써요"})
+                self.assertEqual(reports[video].status, "완료")
+                self.assertEqual(reports[video].issues, {})
+                self.assertEqual(reports[video].total, 2)
+                server.complete.assert_called_once()
+                self.assertIn("帰ろう", server.complete.call_args.args[0])
+                self.assertEqual(stage_translate([video], {video: cues}, self.config), out)
+                start.assert_called_once()
+
+    def test_second_model_recovers_only_valid_lines(self):
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "video.mp4"
+            video.write_bytes(b"v")
+            self.config.set("paths.cache_dir", str(Path(tmp) / "cache"))
+            self.config.set("llm.max_retries", 1)
+            cues = [Cue(0, 0, 1, "帰ろう"), Cue(1, 1, 2, "テレビとかの脚本を書いてます"),
+                    Cue(2, 2, 3, "防犯カメラに映ったやつ")]
+            first, second = MagicMock(), MagicMock()
+            first.complete.side_effect = ["돌아가자", "English", "残り"]
+            second.chat_user.side_effect = ["TV 대본을 써요", "English"]
+            reports = {}
+            with patch("core.pipeline.polish_model_path", return_value=Path("Hy-MT2.gguf")), \
+                 patch("core.pipeline._start_server_with_fallback", side_effect=[first, second]):
+                out = stage_translate([video], {video: cues}, self.config, reports=reports)
+            self.assertEqual(out[video], {0: "돌아가자", 1: "TV 대본을 써요", 2: cues[2].text})
+            self.assertEqual(reports[video].failed_ids, [2])
+            self.assertEqual(set(reports[video].issues), {2})
+            self.assertEqual(second.chat_user.call_count, 2)
+            cache = json.loads(_translation_cache_file(video, cues, self.config, None).read_bytes())
+            self.assertEqual(cache["report"]["failed_ids"], [2])
 
     def test_running_server_with_different_model_is_not_reused(self):
         server = LlamaServer(Path("server.exe"), Path("expected.gguf"))

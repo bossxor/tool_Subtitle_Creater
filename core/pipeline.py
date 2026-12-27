@@ -335,6 +335,7 @@ def stage_translate(
                 tracker.add(translate_weight)
         return results
 
+    retry_ids = {}
     pending = []
     for v in videos:
         _check_cancel(cancel_check)
@@ -362,6 +363,10 @@ def stage_translate(
                 if any(translation_issue(cached[c.id], c.text, target_lang, glossary=glossary) for c in cues_map[v] if c.id not in flagged):
                     raise ValueError("번역 캐시 품질 검증 실패")
                 results[v], reports[v] = cached, report
+                if report.failed_ids:
+                    retry_ids[v] = set(report.failed_ids)
+                    pending.append(v)
+                    continue
                 if worklog:
                     worklog.event("번역", v.name, "캐시 사용", report.summary() + " · " + report.status)
                 if tracker:
@@ -398,20 +403,31 @@ def stage_translate(
             _check_cancel(cancel_check)
             _report(progress_cb, f"[번역 {i}/{len(pending)}] {v.name}")
 
-            n_cues = len(cues_map[v])
+            targets = cues_map[v]
+            if v in retry_ids:
+                targets = [c for c in targets if c.id in retry_ids[v]]
+                _report(progress_cb, f"미번역 {len(targets)}줄 다시 번역 중")
+            n_cues = len(targets)
             n_batches = max(1, math.ceil(n_cues / batch_size)) if n_cues else 1
             per_batch_weight = translate_weight / n_batches
             on_batch_done = (lambda w=per_batch_weight: tracker.add(w)) if tracker else None
             restarts_before = server.restart_count
 
             ko_map, report = translate_fn(
-                cues_map[v],
+                targets,
                 server,
                 config,
                 glossary=glossary,
                 cancel_check=cancel_check,
                 on_batch_done=on_batch_done,
+                **({"context_cues": cues_map[v]} if use_gemma and v in retry_ids else {}),
             )
+            if v in retry_ids:
+                previous = reports[v]
+                ko_map = {**results[v], **ko_map}
+                report.total = len(cues_map[v])
+                report.transliterated_ids = sorted(set(previous.transliterated_ids) | set(report.transliterated_ids))
+                report.issues.update({k: val for k, val in previous.issues.items() if k not in retry_ids[v]})
             reports[v] = report
             _report(progress_cb, f"[번역 품질] {v.name}: {report.status} · {report.summary()}")
             if report.failed_ids:
@@ -434,18 +450,24 @@ def stage_translate(
     finally:
         server.stop()
     if use_gemma:
-        _polish_stiff(pending, cues_map, results, reports, config, glossary, log_dir, progress_cb, cancel_check, worklog)
+        _polish_stiff(pending, cues_map, results, reports, config, glossary, log_dir, progress_cb, cancel_check,
+                      worklog, retry_ids)
     return results
 
 
-def _polish_stiff(pending, cues_map, results, reports, config, glossary, log_dir, progress_cb, cancel_check, worklog) -> None:
-    """번역 직후 단계: 반말 대사가 존댓말로 나온 줄만 Hy-MT2로 다시 번역한다. 실패해도 기존 번역은 그대로 둔다."""
+def _polish_stiff(pending, cues_map, results, reports, config, glossary, log_dir, progress_cb, cancel_check, worklog,
+                  retry_ids) -> None:
+    """Hy-MT2로 미번역을 복구하고 신규 번역만 말투를 다듬는다."""
     model = polish_model_path(config)
-    todo = [v for v in pending if model and stiff_ids(cues_map[v], results[v], reports[v])]
+    if not model:
+        return
+    recover = config.get("source_language") == "ja" and config.get("target_language") == "ko"
+    todo = [v for v in pending if (recover and reports[v].failed_ids)
+            or (v not in retry_ids and stiff_ids(cues_map[v], results[v], reports[v]))]
     if not todo:
         return
     _check_cancel(cancel_check)
-    _report(progress_cb, f"말투 다듬기: 딱딱한 줄 다시 번역 ({model.name})")
+    _report(progress_cb, f"미번역 복구 및 말투 다듬기 ({model.name})")
     try:
         server = _start_server_with_fallback(config, model, config.get("llm.translate_port", 8092),
                                              config.get("llm.translate_ctx_size", 4096),
@@ -456,11 +478,32 @@ def _polish_stiff(pending, cues_map, results, reports, config, glossary, log_dir
     try:
         for v in todo:
             _check_cancel(cancel_check)
-            changed = polish_stiff_lines(cues_map[v], results[v], reports[v], server, config, cancel_check)
-            if changed:
+            report = reports[v]
+            changed = 0
+            if v not in retry_ids:
+                changed = polish_stiff_lines(cues_map[v], results[v], report, server, config, cancel_check,
+                                             glossary=glossary)
+            restored = 0
+            if recover and report.failed_ids:
+                fallback = config.copy()
+                fallback.set("llm.translate_model", str(model))
+                failed = set(report.failed_ids)
+                out, partial = translate_cues_gemma(
+                    [c for c in cues_map[v] if c.id in failed], server, fallback,
+                    glossary=glossary, context_cues=cues_map[v], cancel_check=cancel_check)
+                fixed = failed.intersection(out) - set(partial.failed_ids) - set(partial.transliterated_ids)
+                for cid in fixed:
+                    results[v][cid] = out[cid]
+                    report.issues.pop(cid, None)
+                report.failed_ids = [cid for cid in report.failed_ids if cid not in fixed]
+                restored = len(fixed)
+                _report(progress_cb, f"[미번역 복구] {v.name}: {restored}줄 복구 · {report.summary()}")
+                if worklog:
+                    worklog.event("미번역 복구", v.name, report.status, report.summary())
+            if changed or restored:
                 cache_file = _translation_cache_file(v, cues_map[v], config, glossary)
                 _write_json(cache_file, {"version": 2, "translations": {str(k): val for k, val in results[v].items()}, "report": asdict(reports[v])})
-            if worklog:
+            if worklog and changed:
                 worklog.event("말투 다듬기", v.name, "완료", f"딱딱한 줄 {changed}개를 반말로 다시 번역")
     except PipelineCancelled:
         raise

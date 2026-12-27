@@ -31,7 +31,7 @@ llm:
   translate_timeout: 120                 # 한 줄 요청이 이 시간(초)을 넘기면 서버를 다시 띄우고 재시도
   translate_parallel: 4                  # 줄 단위 번역을 동시에 보내는 개수
   translate_temperature: 0.3
-  # 번역 직후: 반말 대사가 존댓말·문어체로 나온 줄(전체의 약 5%)만 아래 모델로 다시 번역한다. 파일이 없으면 건너뜀.
+  # 번역 직후: 딱딱한 반말 대사와 일본어→한국어 미번역 줄을 아래 모델로 다시 번역한다. 파일이 없으면 건너뜀.
   # 번역 모델이 이미 Hy-MT2면 하지 않는다. 모델을 한 번 더 띄우므로 영상당 1~2분이 더 든다(해당 줄이 있을 때만).
   polish_stiff: true
   polish_model: models/llm/Hy-MT2-30B-A3B-Q4_K_M.gguf

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 # 히라가나/가타카나 + 한자(간체/번체 포함) 범위. 한글(가-힣, U+AC00-D7A3)은 겹치지 않는다.
 _JA_CHAR_RE = re.compile(r"[぀-ヿ一-鿿]")
 _LATIN_RE = re.compile(r"[A-Za-z]+[0-9]*")
+_JA_ACRONYMS = {"テレビ": "TV", "防犯カメラ": "CCTV", "監視カメラ": "CCTV",
+                "パソコン": "PC", "ディーブイディー": "DVD", "エーアイ": "AI"}
 _META_RE = re.compile(
     r"(?:no (?:Japanese )?text (?:provided|to translate)|please provide (?:the |some )?(?:Japanese )?text|"
     r"no translation needed|번역할 (?:내용|텍스트|문장|원문)[이가은는 ]*(?:없|제공되지)|"
@@ -39,6 +41,9 @@ def translation_issue(text, source: str = "", target_lang: str = "ko", *,
         if _JA_CHAR_RE.search(text):
             return "일본 문자 잔존"
         terms = {key: value for key, value in (glossary or {}).items() if key and key in source}
+        for term, acronym in _JA_ACRONYMS.items():
+            if term in source and re.search(rf"(?<![A-Za-z0-9]){acronym}(?![A-Za-z0-9])", text):
+                terms.setdefault(term, acronym)
         allowed = {t.casefold() for t in _LATIN_RE.findall(source + " " + " ".join(terms.values()))}
         if any(t.casefold() not in allowed for t in _LATIN_RE.findall(text)):
             return "원문에 없는 영문 출력"
