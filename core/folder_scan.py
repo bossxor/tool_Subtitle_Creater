@@ -171,10 +171,7 @@ def run_conversions(
             ctx_size=config.get("llm.ctx_size", 8192),
             log_path=log_dir / "llama-server.log",
         ) if verify_with_ai else None
-        if progress_cb and server is not None:
-            progress_cb("LLM 서버 시작 중 (기존 자막 검수용)")
-        if server is not None:
-            server.start()
+        server_started = False
         try:
             for k, job in enumerate(plan.convert_jobs, 1):
                 if cancel_check is not None and cancel_check():
@@ -193,6 +190,12 @@ def run_conversions(
                     corrected = {}
                     _vreport = None
                     if server is not None:
+                        # 빈·깨진 smi만 있으면 서버를 띄우지 않는다.
+                        if not server_started:
+                            if progress_cb:
+                                progress_cb("LLM 서버 시작 중 (기존 자막 검수용)")
+                            server.start()
+                            server_started = True
                         corrected, _vreport = verify_cues(
                             cue_objs, server, config, target_lang=target_lang, cancel_check=cancel_check
                         )
@@ -229,7 +232,7 @@ def run_conversions(
                     if worklog:
                         worklog.event("smi 변환", job.smi_path.name, "실패", job.error.splitlines()[0][:200] if job.error else "")
         finally:
-            if server is not None:
+            if server is not None and server_started:
                 server.stop()
 
     fixed = 0

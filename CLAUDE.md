@@ -89,3 +89,4 @@ Two kinds of `bench/` files are not tests:
 - The GitHub repo `bossxor/tool_Subtitle_Creater` may receive commits from other sessions. Fetch and rebase before pushing.
 - Do not load the GPU with model benchmarks while the user is gaming or doing other GPU work. Benchmark timings are only meaningful on an idle GPU.
 - Known pre-existing failures: `bench/editor_readability_test.py` and `bench/writers_roundtrip_test.py` each have one failure on this Windows checkout, caused by `\r\n` versus `\n`. They also fail on `origin/main`.
+- `bench/textfix_test.py` is a script-style suite (run the file directly). Empty-SMI safety checks must use `verify_with_ai=False`; AI verify starts `llama-server` only after a readable SMI is found.

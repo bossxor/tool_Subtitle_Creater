@@ -37,6 +37,8 @@ def parse_smi(path: Path) -> list[DisplayCue]:
         start = int(m.group(1))
         seg_end = marks[i + 1].start() if i + 1 < len(marks) else len(raw)
         entries.append((start, raw[m.end():seg_end]))
+    # 파일에 SYNC가 시간 역순으로 있어도 표시·변환은 시작 시각 순으로 맞춘다.
+    entries.sort(key=lambda item: item[0])
 
     cues: list[DisplayCue] = []
     for i, (start_ms, body) in enumerate(entries):

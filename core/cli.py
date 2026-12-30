@@ -1,4 +1,4 @@
-"""CLI 진입점. 사용 예:
+r"""CLI 진입점. 사용 예:
 
 python -m core.cli --videos movie1.mp4 movie2.mp4 --out-dir D:\subs
 """
