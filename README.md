@@ -54,34 +54,40 @@ Windows 실행 파일: [최신 릴리즈 다운로드](https://github.com/bossxo
 >
 > **번역 정확도**: 일상 대사 40줄(제가 기준 번역을 쓰고 채점한 소규모 평가)에서 뜻이 틀린 줄이 Qwen3-8B는 약 10줄, TranslateGemma 12B는 1~4줄이었습니다. 음성 인식 오류는 이 평가에 포함되지 않았습니다. 대신 영상마다 작업 로그에 음성 인식 확신도를 남겨서, 번역이 이상할 때 원인이 인식인지 번역인지 가릴 수 있게 했습니다. 자세한 내용은 [`DESIGN.md`](DESIGN.md)를 참고하세요.
 
-## 요구 사항
+## 설치
 
-- Windows 10/11 (현재 Windows 전용)
-- NVIDIA GPU (VRAM 8GB 이상 권장) + 최신 드라이버
-- **ffmpeg**가 PATH에 있어야 합니다 (`winget install Gyan.FFmpeg`)
-- Python 3.11 (소스로 실행/빌드할 때)
-- 첫 실행 때 필요한 모델·런타임을 자동으로 내려받습니다 (기본 설정: Transcribe 2.0 + PLaMo 번역 모델 5.3GB + llama.cpp). smi를 AI로 검수하며 변환할 때만 Qwen3.5-9B(5.7GB)를 추가로 받습니다.
-- 번역 모델의 라이선스는 각 모델 카드를 확인하세요(PLaMo community license 등).
-
-## 실행 방법
-
-### 소스로 실행
+1. **실행 파일(일반 사용자)**  
+   [최신 릴리즈](https://github.com/bossxor/tool_Subtitle_Creater/releases/latest) ZIP을 풀고 `Subtitle_Tool.exe`를 실행합니다.  
+   필요: Windows 10/11, NVIDIA GPU(VRAM 8GB 이상 권장), PATH의 `ffmpeg` (`winget install Gyan.FFmpeg`).
+2. **소스(개발)**  
+   Python 3.11, 위와 같은 ffmpeg·GPU 환경을 준비한 뒤:
 
 ```bash
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+PyTorch/torchaudio는 CUDA 빌드가 필요합니다. README 상단 요구 사항과 `requirements.txt` 주석을 따르세요.  
+첫 실행(또는 첫 자막 생성) 때 Transcribe 2.0·PLaMo·llama.cpp를 자동으로 받습니다. SMI AI 검수를 켤 때만 Qwen3.5-9B를 추가로 받습니다. 번역 모델 라이선스는 각 모델 카드를 확인하세요.
+
+## 실행 방법
+
+### GUI (소스)
+
+```bash
 .venv\Scripts\python.exe main.py
 ```
 
 처음 "자막 생성 시작"을 누르면 필요한 파일이 없을 때 내려받을지 물어봅니다.
 
-### CLI로 실행
+### CLI
 
 ```bash
 .venv\Scripts\python.exe -m core.cli --videos a.mp4 b.mp4 --out-dir D:\subs
+.venv\Scripts\python.exe -m core.cli --videos a.mp4 --out-dir D:\subs --source-lang auto --reprocess resume
 ```
 
-### exe로 빌드
+### exe 빌드
 
 ```bash
 .venv\Scripts\python.exe build_exe.py
@@ -115,13 +121,23 @@ DESIGN.md      설계서 (실측 결과, 트러블슈팅 기록 포함)
 # Windows (저장소의 .venv)
 set PYTHONIOENCODING=utf-8
 set QT_QPA_PLATFORM=offscreen
-.venv\Scripts\python.exe -m unittest bench.writers_display_test bench.conversion_safety_test bench.subtitle_review_test
+.venv\Scripts\python.exe -m unittest ^
+  bench.core_edge_test bench.conversion_safety_test bench.encoding_fix_test ^
+  bench.writers_display_test bench.writers_roundtrip_test bench.subtitle_review_test
 .venv\Scripts\python.exe bench/textfix_test.py
 ```
 
 Qt GUI 스모크(`gui_smoke_test`, `folder_selection_test` 등)는 PySide6와 오프스크린 플랫폼이 필요합니다. GPU 벤치마크(`bench/model_compare.py` 등)는 제외합니다.
 
 표시 품질 재확인 요약은 [`QUALITY_REVIEW.md`](QUALITY_REVIEW.md)를 보세요.
+
+## 최근 주간 개선 요약 (PR)
+
+- 빈·깨진 SMI만 있을 때는 AI 검수용 `llama-server`를 띄우지 않음
+- 빈 자막 파일에 BOM만 넣는 인코딩 “수정”을 막음
+- SMI `SYNC`가 시간 역순이어도 시작 시각 순으로 파싱·변환
+- 핵심 엣지(세그먼트·변환·설정·CLI·검증·작가) 단위 테스트 보강
+- 이 문서의 설치·실행·테스트 안내 정리
 
 ## 알려진 한계
 

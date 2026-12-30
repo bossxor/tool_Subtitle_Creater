@@ -35,6 +35,13 @@ class EncodingTests(unittest.TestCase):
                 self.assertFalse(fix_encoding_file(path))
                 self.assertEqual(timestamp, path.stat().st_mtime_ns)
 
+    def test_empty_file_is_left_alone(self):
+        path = self.root / "empty.srt"
+        path.write_bytes(b"")
+        self.assertFalse(needs_fix(path))
+        self.assertFalse(fix_encoding_file(path))
+        self.assertEqual(path.read_bytes(), b"")
+
     @unittest.skipUnless(os.name == "nt", "Windows file attributes")
     def test_hidden_file_is_repaired_without_changing_attributes(self):
         path = self.root / "hidden.ass"

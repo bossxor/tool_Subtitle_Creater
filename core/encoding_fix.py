@@ -26,7 +26,8 @@ def detect_and_decode(raw: bytes) -> str | None:
 def needs_fix(path: Path) -> bool:
     """BOM 없는 UTF-8/CP949/UTF-16으로 저장돼 있어 손봐야 하면 True."""
     raw = Path(path).read_bytes()
-    if raw.startswith(_BOM):
+    # 빈 파일은 인코딩 문제가 아니다. utf-8로 디코드된다고 해서 BOM만 넣으면 안 된다.
+    if not raw or raw.startswith(_BOM):
         return False
     return detect_and_decode(raw) is not None
 
@@ -36,7 +37,7 @@ def fix_encoding_file(path: Path) -> bool:
     인코딩을 확신할 수 없어 손대지 않았으면 False."""
     path = Path(path)
     raw = path.read_bytes()
-    if raw.startswith(_BOM):
+    if not raw or raw.startswith(_BOM):
         return False
     text = detect_and_decode(raw)
     if text is None:

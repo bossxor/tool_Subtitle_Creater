@@ -11,6 +11,8 @@
 | 긴 한글 대사 | 통과 | `build_display_cues`가 글자 상한을 넘는 대사를 연속 화면으로 나누고, 원문 글자를 버리지 않음. `bench/writers_display_test.py` |
 | 가까운 시작 시각 | 통과 | 이후 cue 시작을 앞 cue 종료 뒤로 밀고, 화면마다 최소 표시 간격을 유지함. 같은 표시 테스트로 고정 |
 | 빈 SMI 변환 안전성 | 통과 | 자막이 없는 SMI는 실패로 기록하고 원본을 지우지 않음. AI 검수 대상이 없으면 LLM 서버도 띄우지 않음. `bench/conversion_safety_test.py` |
+| 빈 파일 인코딩 | 통과 | 내용이 없는 파일은 인코딩 수정 대상이 아니며 BOM만 넣지 않음. `bench/encoding_fix_test.py` |
+| SMI 시간 역순 | 통과 | `SYNC` 시작 시각이 뒤섞여도 시작 순으로 정렬한 뒤 구간을 잡음. `bench/core_edge_test.py` |
 
 **미검증:** Windows GUI, 실제 음성인식·번역 정확도, GPU·배포 실행 파일. 이번 통과는 해당 기능의 보증이 아니다.
 
