@@ -1,4 +1,4 @@
-"""Regression checks without model downloads or GPU inference.
+r"""Regression checks without model downloads or GPU inference.
 
 Run: .venv\Scripts\python.exe bench/regression_test.py
 """

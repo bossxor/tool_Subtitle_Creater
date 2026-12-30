@@ -1,4 +1,4 @@
-"""core.textfix / core.validate 의 핵심 동작을 확인하는 가벼운 테스트 (pytest 없이 실행).
+r"""core.textfix / core.validate 의 핵심 동작을 확인하는 가벼운 테스트 (pytest 없이 실행).
 
     .venv\Scripts\python.exe bench/textfix_test.py
 """
@@ -78,7 +78,10 @@ with tempfile.TemporaryDirectory() as tmp:
     plan = FolderScanPlan(generate=[], convert_jobs=[ConvertJob(video=Path(tmp) / "c.mp4", smi_path=smi)], encoding_fix_jobs=[])
     cfg = Config.load(DEFAULT_CONFIG_PATH)
     cfg.set("paths.cache_dir", str(Path(tmp) / "cache"))
-    conv, _fixed, deleted = run_conversions(plan, ["srt"], cfg, delete_old_smi=True, worklog=WorkLog(tmp))
+    # 빈 smi 보존 검사는 AI 검수 없이 한다. 서버가 없어도 원본 삭제 여부를 확인할 수 있어야 한다.
+    conv, _fixed, deleted = run_conversions(
+        plan, ["srt"], cfg, delete_old_smi=True, worklog=WorkLog(tmp), verify_with_ai=False,
+    )
     assert conv == 0 and deleted == 0, (conv, deleted)
     assert smi.exists(), "빈 smi인데 원본이 지워짐"
     assert plan.convert_jobs[0].error, "실패로 기록되지 않음"
